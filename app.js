@@ -697,7 +697,7 @@
         const nc = $('#new-count');
         if (nc) nc.textContent = newItems.length + (newItems.length === 1 ? ' new work' : ' new works');
         const ng = $('#new-grid');
-        if (ng) ng.innerHTML = newItems.slice(0, 12).map((it) => {
+        if (ng) ng.innerHTML = newItems.slice(0, 24).map((it) => {
           const thumb = (it.image && (it.image.thumb || it.image.detail)) || '';
           return '<button class="idx-thumb new-thumb" type="button" data-uid="' + esc(it.uid) + '" title="' + esc(it.name) + '" aria-label="' + esc(it.name) + '">' +
             (thumb ? '<img src="' + esc(thumb) + '" alt="' + esc(it.name) + '" loading="lazy" decoding="async">' : '') + '</button>';
