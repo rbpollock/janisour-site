@@ -88,6 +88,28 @@ a { color: inherit; }
 }
 .cell.about-cell:hover .about-face { background: #000; }
 
+/* Solid collection blocks among the images */
+.cell.coll-cell .coll-face {
+  position: absolute; inset: 0; background: #111; color: #f4f4f4;
+  display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start;
+  padding: clamp(6px, 1.3vmin, 16px);
+  transition: background 0.3s var(--ease), opacity 0.5s var(--ease);
+}
+.cell.coll-cell .coll-name {
+  font-size: clamp(8px, 1.55vmin, 16px); font-weight: 700; letter-spacing: 0.02em;
+  line-height: 1.06; overflow-wrap: anywhere;
+}
+.cell.coll-cell .coll-count {
+  align-self: flex-end; font-size: clamp(6px, 1vmin, 11px); font-style: italic;
+  letter-spacing: 0.06em; opacity: 0.6; font-variant-numeric: tabular-nums;
+}
+.cell.coll-cell:hover .coll-face { background: #000; }
+.cell.coll-cell:hover .coll-name { text-decoration: underline; text-underline-offset: 3px; }
+.cell.coll-cell.all-cell .coll-face { background: #f4f4f4; color: #111; }
+.cell.coll-cell.all-cell:hover .coll-face { background: #fff; }
+.cell.coll-cell.all-cell .coll-count { opacity: 0.5; }
+.intro .cell.coll-cell .coll-face { opacity: 0 !important; }
+
 /* Open work */
 .has-open .cell:not(.is-open) { pointer-events: none; }
 .has-open .cell:not(.is-open) .inner { opacity: var(--dim-open); filter: grayscale(0.55); }
@@ -393,6 +415,8 @@ dialog::backdrop { background: rgba(17, 17, 17, 0.72); backdrop-filter: blur(2px
   .cell { will-change: auto; }
   .cell.work:hover .inner { transform: none; box-shadow: none; }
   .cell .cell-label { display: none; }
+  .cell.coll-cell .coll-name { font-size: 10px; }
+  .cell.coll-cell .coll-count { font-size: 8px; }
   #bar { padding: 12px 12px; gap: 8px; }
   .bar-left { gap: 10px; }
   .bar-right { gap: 11px; }

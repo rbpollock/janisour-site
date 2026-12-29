@@ -115,6 +115,8 @@
   const K = 0.05, D = 0.74; // recomposition spring (per 60fps step)
   const cells = []; // all cells incl. About
   let aboutCell = null;
+  let allCell = null;
+  const collCells = new Map();
   const cellByUid = new Map();
   let rafId = 0, running = false, lastT = 0;
 
@@ -166,8 +168,26 @@
     return cnt;
   }
 
+  // Wall cells for the closed state: About, then either the chosen collection's
+  // works with an "All works" block to leave it, or — in the all-works view — a
+  // solid collection block placed before the first work of each collection.
   function activeList() {
-    return [aboutCell, ...S.wallOrder.map((uid) => cellByUid.get(uid)).filter(Boolean)];
+    const works = S.wallOrder.map((uid) => cellByUid.get(uid)).filter(Boolean);
+    const inCollection = S.filter && S.filter.collection !== 'all';
+    if (!works.length) return inCollection ? [aboutCell, allCell] : [aboutCell];
+    if (inCollection) return [aboutCell, allCell, ...works];
+    const out = [aboutCell];
+    const placed = new Set();
+    for (const w of works) {
+      const slug = w.item && w.item.collection_slug;
+      const cc = slug && collCells.get(slug);
+      if (cc && !placed.has(slug) && (cc.count || 0) > 0) {
+        placed.add(slug);
+        out.push(cc);
+      }
+      out.push(w);
+    }
+    return out;
   }
 
   function layoutClosed() {
@@ -178,9 +198,14 @@
     for (const c of cells) if (!c.inSet) hideCell(c);
 
     if (S.wallOrder.length === 0) {
-      // nothing matches: a single About tile in the middle + message
+      // nothing matches: About (+ the All works block when inside a collection)
       const s = Math.min(W, H) * 0.3;
-      setTarget(aboutCell, (W - s) / 2, (H - s) / 2, s, s);
+      if (S.filter && S.filter.collection !== 'all' && allCell) {
+        setTarget(aboutCell, (W - s * 1.7) / 2, (H - s) / 2, s, s);
+        setTarget(allCell, (W + s * 0.7) / 2, (H - s) / 2, s, s);
+      } else {
+        setTarget(aboutCell, (W - s) / 2, (H - s) / 2, s, s);
+      }
       emptyEl.hidden = false;
       return;
     }
@@ -230,7 +255,7 @@
     detailEl.style.transform = 'translate3d(' + (px + pw) + 'px,' + py + 'px,0)';
     detailEl.style.width = paneW + 'px';
     detailEl.style.height = ph + 'px';
-    const others = cells.filter((c) => c !== open);
+    const others = cells.filter((c) => c !== open && !c.isColl);
     scatterOthers(others, regionsAround(px, py, gw, ph));
     for (const c of cells) if (!c.inSet) hideCell(c);
     emptyEl.hidden = true;
@@ -246,7 +271,7 @@
     aboutEl.style.height = ph + 'px';
     for (const c of cells) c.inSet = false;
     hideCell(aboutCell);
-    const others = cells.filter((c) => c !== aboutCell);
+    const others = cells.filter((c) => c !== aboutCell && !c.isColl);
     scatterOthers(others, regionsAround(px, py, pw, ph));
     emptyEl.hidden = true;
   }
@@ -256,7 +281,7 @@
     const cols = W < 480 ? 3 : 4;
     const cw = W / cols;
     const padTop = 46;
-    const list = [aboutCell, ...S.wallOrder.map((uid) => cellByUid.get(uid)).filter(Boolean)];
+    const list = activeList();
     for (const c of cells) c.inSet = false;
     list.forEach((c, i) => {
       c.inSet = true;
@@ -386,6 +411,35 @@
     aboutCell.el.innerHTML = '<div class="about-face"><b>About</b></div>';
     cells.push(aboutCell);
 
+    // Solid collection blocks (full wall) and the "All works" block (inside a collection)
+    const mkSolid = (cls, label, aria) => {
+      const c = {
+        el: document.createElement('div'), img: null, video: null, item: null, isAbout: false, isColl: true,
+        x: 0, y: 0, w: 0, h: 0, tx: 0, ty: 0, tw: 0, th: 0,
+        vx: 0, vy: 0, vw: 0, vh: 0, hold: 0, sleep: false, inSet: false, count: 0,
+      };
+      c.el.className = 'cell coll-cell ' + cls;
+      c.el.setAttribute('role', 'button');
+      c.el.setAttribute('aria-label', aria);
+      c.el.innerHTML = '<div class="coll-face"><span class="coll-count"></span><span class="coll-name"></span></div>';
+      c.el.querySelector('.coll-name').textContent = label;
+      cells.push(c);
+      return c;
+    };
+    allCell = mkSolid('all-cell', 'All works', 'Show all works');
+    allCell.uid = '__all__';
+    allCell.isAllBlock = true;
+    allCell.el.dataset.coll = '__all__';
+    for (const col of (S.meta.collections || [])) {
+      const cc = mkSolid('', col.name || col.slug, 'Collection: ' + (col.name || col.slug));
+      cc.uid = '__coll__' + col.slug;
+      cc.slug = col.slug;
+      cc.name = col.name || col.slug;
+      cc.count = col.count || 0;
+      cc.el.dataset.coll = col.slug;
+      collCells.set(col.slug, cc);
+    }
+
     S.imgLoaded = 0;
     S.imgTotal = S.items.length;
     root.style.setProperty('--n', S.items.length);
@@ -438,6 +492,8 @@
       cellByUid.set(item.uid, c);
     }
     wall.appendChild(aboutCell.el);
+    for (const cc of collCells.values()) wall.appendChild(cc.el);
+    wall.appendChild(allCell.el);
     wall.appendChild(frag);
   }
 
@@ -569,6 +625,25 @@
     }
     const grid = $('#coll-grid');
     if (grid) grid.innerHTML = html;
+
+    // keep the solid collection blocks on the wall in sync with the filters
+    for (const [slug, cc] of collCells) {
+      const n = counts.get(slug) || 0;
+      cc.count = n;
+      const face = cc.el.firstChild;
+      if (face) {
+        face.querySelector('.coll-count').textContent = String(n);
+        face.querySelector('.coll-name').textContent = cc.name;
+      }
+    }
+    if (allCell) {
+      allCell.count = base.length;
+      const face = allCell.el.firstChild;
+      if (face) {
+        face.querySelector('.coll-count').textContent = String(base.length);
+        face.querySelector('.coll-name').textContent = 'All works';
+      }
+    }
   }
 
   function openPanel() {
@@ -1304,7 +1379,12 @@
       const cellEl = e.target.closest('.cell');
       if (!cellEl) return;
       if (cellEl === aboutCell.el) openAbout();
-      else if (cellEl.dataset.uid) openWork(cellEl.dataset.uid);
+      else if (cellEl.dataset.coll) {
+        const slug = cellEl.dataset.coll;
+        S.filter.collection = (slug === '__all__') ? 'all' : slug;
+        closePanel(); closeWalletMenu();
+        applyFilter();
+      } else if (cellEl.dataset.uid) openWork(cellEl.dataset.uid);
     });
 
     $('#btn-brand').addEventListener('click', () => {
