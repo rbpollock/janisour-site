@@ -1,0 +1,12 @@
+# Vercel deploy ignores (static files + /api functions are what get deployed)
+wallet/
+scripts/
+__pycache__/
+**/__pycache__/
+*.pyc
+server.py
+gallery_core.py
+data/raw_objkt.json
+data/raw_transient.json
+data/print_orders.json
+node_modules/

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Janis — photographs</title>
+  <meta name="description" content="The complete photographic collection of Janis (janisour33) — objkt.com and transient.xyz in one wall.">
+  <meta name="theme-color" content="#f4f4f4">
+  <meta property="og:title" content="Janis — photographs">
+  <meta property="og:description" content="The complete photographic collection of Janis (janisour33) — objkt.com and transient.xyz in one wall.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
+  <link rel="apple-touch-icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="wall" aria-label="Artwork wall">
+    <aside id="detail" aria-live="polite"></aside>
+    <aside id="about-view"></aside>
+    <div id="empty" hidden>No works match this filter.</div>
+  </div>
+
+  <header id="bar">
+    <div class="bar-left">
+      <button class="bar-btn brand" id="btn-brand" title="All works">Janisour</button>
+      <span class="bar-meta" id="bar-meta"></span>
+    </div>
+    <nav class="bar-right">
+      <button class="bar-btn" id="btn-index">Index</button>
+      <button class="bar-btn" id="btn-about">About</button>
+      <button class="bar-btn wallet" id="btn-wallet">Connect</button>
+    </nav>
+  </header>
+
+  <button class="edge-arrow left" id="arrow-prev" aria-label="Previous work">←</button>
+  <button class="edge-arrow right" id="arrow-next" aria-label="Next work">→</button>
+
+  <section id="panel" aria-label="Index and filters">
+    <div class="panel-head">
+      <div><span class="kick">Index</span> <span class="panel-count" id="panel-count"></span></div>
+      <button class="panel-close" id="panel-close">Close ×</button>
+    </div>
+    <div class="panel-controls">
+      <input id="search" type="search" placeholder="Search title, collection, description…" autocomplete="off" spellcheck="false">
+      <div class="chips" id="platform-chips">
+        <button class="chip" data-platform="all">All platforms</button>
+        <button class="chip" data-platform="objkt">objkt.com</button>
+        <button class="chip" data-platform="transient">transient.xyz</button>
+      </div>
+      <label class="toggle"><input type="checkbox" id="sale-only"><span>For sale only</span></label>
+      <label class="sortlabel">Sort
+        <select id="sort">
+          <option value="newest">Newest</option>
+          <option value="oldest">Oldest</option>
+          <option value="az">A–Z</option>
+          <option value="price_asc">Price: low → high</option>
+          <option value="price_desc">Price: high → low</option>
+        </select>
+      </label>
+    </div>
+    <div class="panel-body">
+      <div class="coll-head"><span class="kick">Collections</span></div>
+      <div class="coll-grid" id="coll-grid"></div>
+    </div>
+    <div class="panel-foot">Click a collection to focus the wall · click it again to show everything · Esc closes</div>
+  </section>
+
+  <div id="wallet-menu" class="wallet-menu" hidden></div>
+
+  <dialog id="print-dialog" class="print-dialog">
+    <button class="dlg-close" id="print-close" aria-label="Close">×</button>
+    <div id="print-content"></div>
+  </dialog>
+
+  <div id="loader" class="loader" aria-hidden="true">
+    <u>Janis</u><i id="loader-count">0</i><b id="loader-total">/ 0</b>
+  </div>
+
+  <div id="toast" class="toast" role="status"></div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

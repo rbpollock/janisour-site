@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Content — Janisour</title>
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    html, body { height: auto; min-height: 100%; overflow: auto; background: #f4f4f4; }
+    body { font-size: 12px; line-height: 1.5; }
+    .adm-bar { position: sticky; top: 0; z-index: 10; background: #111; color: #f4f4f4; display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 18px; flex-wrap: wrap; }
+    .adm-bar .brand { font-size: 10px; font-weight: 700; letter-spacing: 0.22em; text-transform: uppercase; }
+    .adm-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+    .adm-tab { padding: 7px 12px; font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.6; border: 1px solid transparent; }
+    .adm-tab:hover { opacity: 1; }
+    .adm-tab.on { opacity: 1; border-color: rgba(255, 255, 255, 0.4); }
+    .adm-link { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; text-decoration: underline; text-underline-offset: 3px; opacity: 0.85; }
+    .adm-wrap { max-width: 900px; margin: 0 auto; padding: 28px 18px 64px; }
+    .adm-source { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.55; margin-bottom: 16px; }
+    .adm-source b { font-weight: 400; color: #111; opacity: 1; }
+    h2.adm-h { margin: 0 0 4px; font-weight: 400; font-size: 26px; letter-spacing: -0.01em; }
+    .adm-sub { margin: 0 0 22px; opacity: 0.6; max-width: 62ch; }
+    .adm-card { background: #fff; border: 1px solid rgba(17, 17, 17, 0.12); padding: 18px 18px 16px; margin-bottom: 16px; }
+    .adm-card h3 { margin: 0 0 12px; font-size: 10px; font-weight: 400; letter-spacing: 0.18em; text-transform: uppercase; opacity: 0.55; }
+    .adm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+    .adm-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+    .adm-field.wide { grid-column: 1 / -1; }
+    .adm-field label { font-size: 9px; letter-spacing: 0.16em; text-transform: uppercase; opacity: 0.55; }
+    .adm-field input, .adm-field textarea, .adm-field select { font: 13px/1.45 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #111; background: #fff; border: 1px solid rgba(17, 17, 17, 0.24); padding: 8px 9px; width: 100%; outline: none; }
+    .adm-field textarea { resize: vertical; min-height: 130px; }
+    .adm-field input:focus, .adm-field textarea:focus, .adm-field select:focus { border-color: #111; }
+    .adm-row { display: flex; gap: 8px; align-items: center; margin-bottom: 7px; }
+    .adm-row input { flex: 1 1 auto; }
+    .adm-row input.url { flex: 2 1 auto; }
+    .adm-x { flex: 0 0 28px; height: 30px; border: 1px solid rgba(17, 17, 17, 0.24); font-size: 14px; line-height: 1; }
+    .adm-x:hover { background: #111; color: #f4f4f4; }
+    .adm-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+    .adm-btn { background: #111; color: #f4f4f4; padding: 10px 16px; font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; transition: opacity 0.25s; }
+    .adm-btn:hover:not(:disabled) { opacity: 0.8; }
+    .adm-btn:disabled { opacity: 0.4; cursor: default; }
+    .adm-btn.alt { background: transparent; color: #111; border: 1px solid #111; }
+    .adm-status { font-size: 11px; min-height: 16px; }
+    .adm-status.err { color: #a11; }
+    .adm-status.ok { color: #166534; }
+    .adm-note { font-size: 11px; opacity: 0.6; margin: 10px 0 0; line-height: 1.55; }
+    .adm-note code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 11px; background: rgba(17, 17, 17, 0.07); padding: 1px 4px; }
+    table.adm-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .adm-table th { text-align: left; font-size: 9px; letter-spacing: 0.14em; text-transform: uppercase; font-weight: 400; opacity: 0.5; padding: 0 8px 6px 0; border-bottom: 1px solid rgba(17, 17, 17, 0.16); }
+    .adm-table td { padding: 8px 8px 8px 0; border-bottom: 1px solid rgba(17, 17, 17, 0.08); vertical-align: middle; }
+    .adm-table input[type=text] { font: inherit; border: 1px solid transparent; background: transparent; padding: 4px 5px; width: 100%; min-width: 100px; }
+    .adm-table input[type=text]:focus { border-color: rgba(17, 17, 17, 0.3); background: #fff; outline: none; }
+    .adm-order-btn { width: 24px; height: 24px; border: 1px solid rgba(17, 17, 17, 0.24); font-size: 11px; line-height: 1; }
+    .adm-order-btn:hover { background: #111; color: #f4f4f4; }
+    .adm-order-btn:disabled { opacity: 0.25; }
+    .adm-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px; }
+    .adm-kpi { background: #fff; border: 1px solid rgba(17, 17, 17, 0.12); padding: 12px 14px; }
+    .adm-kpi span { display: block; font-size: 9px; letter-spacing: 0.16em; text-transform: uppercase; opacity: 0.5; margin-bottom: 6px; }
+    .adm-kpi b { font-weight: 400; font-size: 22px; letter-spacing: 0; }
+    pre.adm-log { background: #111; color: #d8d8d8; padding: 12px; font: 11px/1.5 "SFMono-Regular", Consolas, monospace; overflow: auto; max-height: 260px; white-space: pre-wrap; }
+    .adm-tag { display: inline-block; padding: 2px 7px; border: 1px solid rgba(17, 17, 17, 0.3); font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; }
+    [hidden] { display: none !important; }
+    @media (max-width: 640px) { .adm-grid { grid-template-columns: 1fr; } .adm-kpis { grid-template-columns: 1fr 1fr; } }
+  </style>
+</head>
+<body>
+  <header class="adm-bar">
+    <div style="display:flex;align-items:center;gap:18px">
+      <span class="brand">Janisour · Content</span>
+      <nav class="adm-tabs" id="tabs">
+        <button class="adm-tab on" data-tab="about">About</button>
+        <button class="adm-tab" data-tab="organisation">Organisation</button>
+        <button class="adm-tab" data-tab="print">Print</button>
+        <button class="adm-tab" data-tab="catalogue">Catalogue</button>
+      </nav>
+    </div>
+    <a class="adm-link" href="/" target="_blank">View site ↗</a>
+  </header>
+
+  <main class="adm-wrap">
+    <!-- ABOUT -->
+    <section id="tab-about">
+      <div class="adm-source" id="about-source"></div>
+      <h2 class="adm-h">About view</h2>
+      <p class="adm-sub">This text is what visitors read when they open the About tile on the wall. Paragraphs are separated by a blank line.</p>
+      <div id="about-locked" hidden class="adm-card"></div>
+      <form id="about-form">
+        <div class="adm-card">
+          <h3>Identity</h3>
+          <div class="adm-grid">
+            <div class="adm-field"><label for="a-title">Kicker / title</label><input id="a-title"></div>
+            <div class="adm-field"><label for="a-handle">Handle</label><input id="a-handle"></div>
+            <div class="adm-field"><label for="a-name">Name (large heading)</label><input id="a-name"></div>
+            <div class="adm-field"><label for="a-tagline">Tagline</label><input id="a-tagline"></div>
+            <div class="adm-field wide"><label for="a-paras">Paragraphs (blank line between)</label><textarea id="a-paras" rows="8"></textarea></div>
+            <div class="adm-field"><label for="a-contact">Contact line (optional)</label><input id="a-contact"></div>
+            <div class="adm-field"><label for="a-footer">Footer line</label><input id="a-footer"></div>
+          </div>
+        </div>
+        <div class="adm-card">
+          <h3>Links</h3>
+          <div id="links-list"></div>
+          <div class="adm-actions">
+            <button type="button" class="adm-btn alt" id="add-link">+ Add link</button>
+          </div>
+        </div>
+        <div class="adm-actions">
+          <button type="submit" class="adm-btn" id="about-save">Save About</button>
+          <span class="adm-status" id="about-status"></span>
+        </div>
+      </form>
+      <p class="adm-note">Prefer Storyblok? Set <code>STORYBLOK_TOKEN</code> (and optionally <code>STORYBLOK_ABOUT_SLUG</code>, default <code>about</code>) in the environment. The server then reads the About content from Storyblok's Content API (fields: title, name, handle, tagline, paragraphs, links, contact, footer) and this editor becomes read-only.</p>
+    </section>
+
+    <!-- ORGANISATION -->
+    <section id="tab-organisation" hidden>
+      <h2 class="adm-h">Organisation</h2>
+      <p class="adm-sub">Control how the collection is organised: order of categories in the Index, rename them, hide categories from the wall, and pick the default filter visitors land on.</p>
+      <div class="adm-card">
+        <h3>Collections</h3>
+        <table class="adm-table">
+          <thead><tr><th style="width:74px">Order</th><th>Display name</th><th>Slug</th><th style="width:60px">Works</th><th style="width:72px">Visible</th></tr></thead>
+          <tbody id="coll-rows"></tbody>
+        </table>
+        <p class="adm-note">Renaming only changes the label on the site — the slug (and the collection's on-chain name) stays untouched. Hidden collections disappear from the wall and the Index entirely.</p>
+      </div>
+      <div class="adm-card">
+        <h3>Default view</h3>
+        <div class="adm-grid">
+          <div class="adm-field"><label for="df-platform">Platform</label>
+            <select id="df-platform"><option value="all">All platforms</option><option value="objkt">objkt.com</option><option value="transient">transient.xyz</option></select></div>
+          <div class="adm-field"><label for="df-collection">Collection</label><select id="df-collection"></select></div>
+          <div class="adm-field"><label for="df-sort">Sort</label>
+            <select id="df-sort"><option value="newest">Newest</option><option value="oldest">Oldest</option><option value="az">A–Z</option><option value="price_asc">Price: low → high</option><option value="price_desc">Price: high → low</option></select></div>
+          <div class="adm-field"><label for="df-sale">Availability</label>
+            <select id="df-sale"><option value="0">All works</option><option value="1">For sale only</option></select></div>
+        </div>
+      </div>
+      <div class="adm-actions">
+        <button class="adm-btn" id="org-save">Save organisation</button>
+        <span class="adm-status" id="org-status"></span>
+      </div>
+    </section>
+
+    <!-- PRINT -->
+    <section id="tab-print" hidden>
+      <h2 class="adm-h">Print orders</h2>
+      <p class="adm-sub">Fine-art prints are quoted from <code>data/print_products.json</code>. With <code>PRINT_PROVIDER=prodigi</code>, <code>PRODIGI_API_KEY</code> and <code>PUBLIC_BASE_URL</code> set, orders are submitted to Prodigi automatically; otherwise they are stored here as studio requests.</p>
+      <div class="adm-kpis" id="print-kpis"></div>
+      <div class="adm-card">
+        <h3>Product sheet</h3>
+        <div id="print-sheet"></div>
+      </div>
+      <div class="adm-card">
+        <h3>Recent print requests</h3>
+        <div id="print-orders"></div>
+      </div>
+    </section>
+
+    <!-- CATALOGUE -->
+    <section id="tab-catalogue" hidden>
+      <h2 class="adm-h">Catalogue</h2>
+      <p class="adm-sub">The wall is built from <code>data/catalog.json</code>, produced by <code>scripts/catalog.py</code> from the objkt.com indexer (GraphQL) and transient.xyz's public API, with every image mirrored locally.</p>
+      <div class="adm-kpis" id="cat-kpis"></div>
+      <div class="adm-card">
+        <h3>Rescan sources</h3>
+        <p class="adm-note" style="margin-top:0">Fetches the latest works, listings, owners and metadata from objkt.com and transient.xyz, mirrors new images, and rebuilds the catalogue. Existing images are reused, so this usually takes 10–30 seconds.</p>
+        <div class="adm-actions">
+          <button class="adm-btn" id="refresh-btn">Re-scan catalogue</button>
+          <span class="adm-status" id="refresh-status"></span>
+        </div>
+        <pre class="adm-log" id="refresh-log" hidden></pre>
+      </div>
+      <div class="adm-card">
+        <h3>Sources</h3>
+        <div id="cat-sources"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/admin.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+wallet/node_modules/
+wallet/package-lock.json
+data/raw_objkt.json
+data/raw_transient.json
+data/print_orders.json
+.vercel/

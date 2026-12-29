@@ -1,0 +1,183 @@
+{
+  "currency": "USD",
+  "note": "Fine-art prints are produced on demand by our partner lab, shipped rolled in a sturdy tube, worldwide. Allow 5–8 business days for production plus shipping. Orientation (portrait / landscape / square) is matched to the artwork; images are printed full-bleed with a small white border.",
+  "sizes": [
+    {
+      "id": "s",
+      "label": "8 × 12 in · 20 × 30 cm",
+      "long_cm": 30,
+      "short_cm": 20,
+      "base": 28,
+      "prodigi_sku": {
+        "rag": "GLOBAL-FAP-8X12",
+        "baryta": "GLOBAL-FAP-8X12",
+        "luster": "GLOBAL-PHO-8X12"
+      }
+    },
+    {
+      "id": "m",
+      "label": "12 × 16 in · 30 × 40 cm",
+      "long_cm": 40,
+      "short_cm": 30,
+      "base": 45,
+      "prodigi_sku": {
+        "rag": "GLOBAL-FAP-12X16",
+        "baryta": "GLOBAL-FAP-12X16",
+        "luster": "GLOBAL-PHO-12X16"
+      }
+    },
+    {
+      "id": "l",
+      "label": "16 × 20 in · 40 × 50 cm",
+      "long_cm": 50,
+      "short_cm": 40,
+      "base": 75,
+      "prodigi_sku": {
+        "rag": "GLOBAL-FAP-16X20",
+        "baryta": "GLOBAL-FAP-16X20",
+        "luster": "GLOBAL-PHO-16X20"
+      }
+    },
+    {
+      "id": "xl",
+      "label": "20 × 28 in · 50 × 70 cm",
+      "long_cm": 70,
+      "short_cm": 50,
+      "base": 115,
+      "prodigi_sku": {
+        "rag": "GLOBAL-FAP-20X28",
+        "baryta": "GLOBAL-FAP-20X28",
+        "luster": "GLOBAL-PHO-20X28"
+      }
+    }
+  ],
+  "papers": [
+    {
+      "id": "rag",
+      "label": "Hahnemühle Photo Rag 308 gsm · matte fine art",
+      "add": 12
+    },
+    {
+      "id": "baryta",
+      "label": "Canson Baryta Prestige 310 gsm · satin",
+      "add": 8
+    },
+    {
+      "id": "luster",
+      "label": "Fujifilm Crystal Archive Luster · classic photo",
+      "add": 0
+    }
+  ],
+  "countries": [
+    {
+      "code": "US",
+      "label": "United States",
+      "shipping": 12
+    },
+    {
+      "code": "CA",
+      "label": "Canada",
+      "shipping": 14
+    },
+    {
+      "code": "GB",
+      "label": "United Kingdom",
+      "shipping": 14
+    },
+    {
+      "code": "IE",
+      "label": "Ireland",
+      "shipping": 18
+    },
+    {
+      "code": "FR",
+      "label": "France",
+      "shipping": 18
+    },
+    {
+      "code": "DE",
+      "label": "Germany",
+      "shipping": 18
+    },
+    {
+      "code": "NL",
+      "label": "Netherlands",
+      "shipping": 18
+    },
+    {
+      "code": "BE",
+      "label": "Belgium",
+      "shipping": 18
+    },
+    {
+      "code": "ES",
+      "label": "Spain",
+      "shipping": 18
+    },
+    {
+      "code": "IT",
+      "label": "Italy",
+      "shipping": 18
+    },
+    {
+      "code": "PT",
+      "label": "Portugal",
+      "shipping": 18
+    },
+    {
+      "code": "SE",
+      "label": "Sweden",
+      "shipping": 18
+    },
+    {
+      "code": "NO",
+      "label": "Norway",
+      "shipping": 18
+    },
+    {
+      "code": "DK",
+      "label": "Denmark",
+      "shipping": 18
+    },
+    {
+      "code": "FI",
+      "label": "Finland",
+      "shipping": 18
+    },
+    {
+      "code": "CH",
+      "label": "Switzerland",
+      "shipping": 18
+    },
+    {
+      "code": "AT",
+      "label": "Austria",
+      "shipping": 18
+    },
+    {
+      "code": "PL",
+      "label": "Poland",
+      "shipping": 18
+    },
+    {
+      "code": "AU",
+      "label": "Australia",
+      "shipping": 22
+    },
+    {
+      "code": "NZ",
+      "label": "New Zealand",
+      "shipping": 22
+    },
+    {
+      "code": "JP",
+      "label": "Japan",
+      "shipping": 20
+    },
+    {
+      "code": "OTHER",
+      "label": "Rest of world (tell us where)",
+      "shipping": 24
+    }
+  ]
+}

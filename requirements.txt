@@ -1,0 +1,4 @@
+# No third-party Python packages needed — everything is Python 3 stdlib
+# (curl is used for outbound HTTP, PIL/Pillow is only used by scripts/catalog.py
+# to mirror images and is available in the build environment; on Vercel the
+# functions only read baked JSON files).

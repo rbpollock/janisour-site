@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Local dev server for the Janisour gallery.
+
+Serves the static wall (index.html), the content admin (/admin) and a JSON API
+backed by gallery_core.py:
+
+  GET  /api/catalog        catalogue + editorial organisation
+  GET  /api/about          About content (local JSON or Storyblok)
+  POST /api/about          save About content (local admin)
+  GET  /api/organization   editorial organisation
+  POST /api/organization   save organisation (collections order / names / hidden)
+  GET  /api/print/options  print sizes, papers, countries
+  POST /api/print/quote    price a print
+  POST /api/print/order    place a print order (Prodigi or studio request)
+  GET  /api/print/orders   recent print requests (local only)
+  POST /api/refresh        re-run scripts/catalog.py in the background
+  GET  /api/refresh        refresh job status
+  GET  /api/health         health + counts
+
+Run: python3 server.py   (http://127.0.0.1:8771)
+"""
+import gzip
+import json
+import mimetypes
+import os
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+
+import gallery_core as core
+
+BASE = core.BASE
+PORT = int(os.environ.get("PORT", "8771"))
+HOST = os.environ.get("HOST", "127.0.0.1")
+
+CLEAN_URLS = {
+    "/": "index.html",
+    "/admin": "admin.html",
+    "/admin/": "admin.html",
+}
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".mp4": "video/mp4",
+    ".md": "text/markdown; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "JanisourGallery/1.0"
+    protocol_version = "HTTP/1.1"
+
+    # -------------------------------------------------------------- helpers
+    def _send(self, status, body=b"", content_type="application/json; charset=utf-8", cache="no-store"):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        compressible = content_type.startswith(("application/json", "text/", "application/javascript"))
+        use_gzip = compressible and "gzip" in (self.headers.get("Accept-Encoding") or "") and len(body) > 800
+        if use_gzip:
+            body = gzip.compress(body, compresslevel=6)
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache)
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, payload, status=200, cache="no-store"):
+        self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                   "application/json; charset=utf-8", cache)
+
+    def _error(self, status, message):
+        self._json({"ok": False, "error": message}, status=status)
+
+    def _read_body(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return {}
+        if length > 2 * 1024 * 1024:
+            return None
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return None
+
+    # ------------------------------------------------------------------- GET
+    def do_GET(self):  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path.startswith("/api/"):
+            return self._api_get(path, parse_qs(parsed.query))
+        return self._static(path)
+
+    def do_HEAD(self):  # noqa: N802
+        return self.do_GET()
+
+    # ------------------------------------------------------------------ POST
+    def do_POST(self):  # noqa: N802
+        parsed = urlparse(self.path)
+        path = parsed.path
+        body = self._read_body()
+        if body is None:
+            return self._error(400, "Invalid JSON body.")
+        try:
+            if path == "/api/about":
+                ok, res = core.save_about(body)
+                return self._json(res if ok else {"ok": False, "error": res}, status=200 if ok else 400)
+            if path == "/api/organization":
+                ok, res = core.save_organization(body)
+                return self._json(res if ok else {"ok": False, "error": res}, status=200 if ok else 400)
+            if path == "/api/print/quote":
+                res = core.quote_print(body)
+                return self._json(res, status=200 if res.get("ok") else 400)
+            if path == "/api/print/order":
+                res = core.order_print(body)
+                return self._json(res, status=200 if res.get("ok") else 400)
+            if path == "/api/refresh":
+                res = core.refresh_catalog_async()
+                return self._json(res, status=200 if res.get("ok") else 400)
+            return self._error(404, "Unknown endpoint.")
+        except Exception as exc:  # noqa: BLE001
+            return self._error(500, str(exc)[:300])
+
+    # ------------------------------------------------------------------- API
+    def _api_get(self, path, query):
+        try:
+            if path == "/api/catalog":
+                return self._json(core.get_catalog())
+            if path == "/api/about":
+                return self._json(core.get_about())
+            if path == "/api/organization":
+                return self._json({"organization": core.get_organization(),
+                                   "collections": core.get_catalog()["meta"]["collections"]})
+            if path == "/api/print/options":
+                return self._json(core.get_print_options())
+            if path == "/api/print/orders":
+                return self._json({"orders": core.list_print_orders()})
+            if path == "/api/refresh":
+                return self._json(core.refresh_status())
+            if path == "/api/health":
+                cat = core.get_catalog()
+                return self._json({"ok": True, "works": cat["meta"]["totals"].get("works"),
+                                   "generated_at": cat["meta"].get("generated_at"),
+                                   "print_provider": (os.environ.get("PRINT_PROVIDER") or "studio"),
+                                   "storyblok": bool(os.environ.get("STORYBLOK_TOKEN"))})
+            return self._error(404, "Unknown endpoint.")
+        except Exception as exc:  # noqa: BLE001
+            return self._error(500, str(exc)[:300])
+
+    # ---------------------------------------------------------------- static
+    def _static(self, path):
+        if path in CLEAN_URLS:
+            rel = CLEAN_URLS[path]
+        else:
+            rel = path.lstrip("/")
+        # never serve dotfiles, python sources or build directories
+        parts = [p for p in rel.split("/") if p]
+        if (not parts or any(p.startswith(".") for p in parts)
+                or parts[0] in ("scripts", "wallet", "api")
+                or rel.endswith(".py") or rel.endswith(".sh")):
+            return self._send(404, b"Not found", "text/plain; charset=utf-8")
+        target = os.path.normpath(os.path.join(BASE, rel))
+        if not target.startswith(BASE + os.sep) and target != BASE:
+            return self._send(403, b"Forbidden", "text/plain; charset=utf-8")
+        if os.path.isdir(target):
+            target = os.path.join(target, "index.html")
+        if not os.path.isfile(target):
+            return self._send(404, b"Not found", "text/plain; charset=utf-8")
+        ext = os.path.splitext(target)[1].lower()
+        ctype = MIME.get(ext) or mimetypes.guess_type(target)[0] or "application/octet-stream"
+        if rel == "data/catalog.json" or rel == "data/about.json" or rel == "data/organization.json":
+            # served through the API; keep raw files out of the public surface only on Vercel, allow locally
+            pass
+        cache = "public, max-age=86400" if rel.startswith(("data/art/", "vendor/")) or ext in (".webp", ".png", ".ico") else "no-cache"
+        with open(target, "rb") as fh:
+            body = fh.read()
+        return self._send(200, body, ctype, cache)
+
+    def log_message(self, fmt, *args):  # noqa: A003
+        sys.stderr.write("[%s] %s\n" % (self.log_date_time_string(), fmt % args))
+
+
+def main():
+    port = int(os.environ.get("PORT", str(PORT)))
+    httpd = ThreadingHTTPServer((HOST, port), Handler)
+    httpd.daemon_threads = True
+    print("Janisour gallery: http://%s:%d  (admin: /admin)" % (HOST, port))
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nbye")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1223 @@
+/* Janisour gallery — elastic wall, detail view, objkt checkout, print orders.
+   Vanilla JS, no build step for the app itself (wallet bridge is prebuilt in
+   vendor/janis-wallet.js and lazy-loaded on first wallet interaction). */
+(() => {
+  'use strict';
+
+  // ---------------------------------------------------------------- helpers
+  const $ = (s, el = document) => el.querySelector(s);
+  const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const ESCMAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ESCMAP[c]);
+  const isMobile = () => window.innerWidth <= 700;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  function fmtDate(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (isNaN(d)) return '—';
+    return MONTHS[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
+  }
+  function trimNum(n) {
+    const v = Number(n);
+    if (!isFinite(v)) return String(n);
+    return v.toLocaleString('en-US', { maximumFractionDigits: 4 });
+  }
+  function fmtPrice(L) {
+    if (!L || L.price == null) return '';
+    return trimNum(L.price) + ' ' + (L.currency === 'ETH' ? 'ETH' : L.currency === 'XTZ' ? 'XTZ' : L.currency);
+  }
+  function shortAddr(a) { return a ? a.slice(0, 6) + '…' + a.slice(-4) : ''; }
+  function shortHash(h) { return h ? h.slice(0, 10) + '…' : ''; }
+  const IPFS_GATEWAYS = [
+    'https://ipfs.transientusercontent.xyz/ipfs/',
+    'https://ipfs.filebase.io/ipfs/',
+    'https://gateway.pinata.cloud/ipfs/',
+    'https://w3s.link/ipfs/',
+  ];
+  function gatewayUrl(uri) {
+    if (!uri) return '';
+    if (uri.startsWith('http')) return uri;
+    return IPFS_GATEWAYS[0] + uri.replace('ipfs://', '');
+  }
+  async function fetchJSON(url, opts) {
+    const r = await fetch(url, opts);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }
+  function hashStr(s) {
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return h >>> 0;
+  }
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function shuffle(arr, rnd) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  // ------------------------------------------------------------------ state
+  const S = {
+    meta: null,
+    items: [],
+    byUid: new Map(),
+    about: null,
+    filtered: [],
+    wallOrder: [],
+    filter: { platform: 'all', collection: 'all', sale: false, q: '', sort: 'newest' },
+    openUid: null,
+    aboutOpen: false,
+    panelOpen: false,
+    wallet: { tez: null, evm: null },
+    walletScript: null,
+    buyArmed: {},
+    print: { options: null, quote: null },
+    nonce: Math.floor(Math.random() * 1e9),
+    imgLoaded: 0,
+    imgTotal: 0,
+    introDone: false,
+    introTimer: null,
+  };
+
+  // ------------------------------------------------------------- DOM handles
+  const root = document.documentElement;
+  const wall = $('#wall');
+  const detailEl = $('#detail');
+  const aboutEl = $('#about-view');
+  const emptyEl = $('#empty');
+  const panelEl = $('#panel');
+  const walletMenu = $('#wallet-menu');
+  const loaderEl = $('#loader');
+  const loaderCount = $('#loader-count');
+  const loaderTotal = $('#loader-total');
+  const barMeta = $('#bar-meta');
+  const prevBtn = $('#arrow-prev');
+  const nextBtn = $('#arrow-next');
+  const printDialog = $('#print-dialog');
+  const toastEl = $('#toast');
+
+  // ------------------------------------------------------------- geometry/L
+  const L = { W: 0, H: 0, geom: null };
+  const K = 0.05, D = 0.74; // recomposition spring (per 60fps step)
+  const cells = []; // all cells incl. About
+  let aboutCell = null;
+  const cellByUid = new Map();
+  let rafId = 0, running = false, lastT = 0;
+
+  function measure() {
+    L.W = root.clientWidth;
+    L.H = window.innerHeight;
+  }
+
+  // --------------------------------------------------------------- wall core
+  function planRows(w, h, n) {
+    let r = 1, dev = Infinity;
+    for (let q = 1; q <= n; q++) {
+      const d = Math.abs(Math.log((w * q * q) / (n * h)));
+      if (d < dev) { dev = d; r = q; }
+    }
+    return { r, dev };
+  }
+
+  function setTarget(c, x, y, w, h) {
+    c.tx = x; c.ty = y; c.tw = Math.max(0, w); c.th = Math.max(0, h);
+    c.sleep = false;
+  }
+  function hideCell(c) { setTarget(c, L.W / 2, L.H / 2, 0, 0); }
+
+  function fillRect(x, y, w, h, list) {
+    const n = list.length;
+    if (!n || w <= 0 || h <= 0) { for (const c of list) hideCell(c); return; }
+    const { r } = planRows(w, h, n);
+    const k = Math.floor(n / r), rem = n % r;
+    let idx = 0;
+    for (let i = 0; i < r; i++) {
+      const m = k + Math.floor(((i + 1) * rem) / r) - Math.floor((i * rem) / r);
+      const cw = w / m, ch = h / r;
+      for (let j = 0; j < m; j++) {
+        const c = list[idx++];
+        setTarget(c, x + j * cw, y + i * ch, cw, ch);
+      }
+    }
+  }
+
+  function allocate(regs, n) {
+    const area = regs.map((g) => Math.max(0, g.w) * Math.max(0, g.h));
+    const sum = area.reduce((a, b) => a + b, 0) || 1;
+    const raw = area.map((a) => (a / sum) * n);
+    const cnt = raw.map(Math.floor);
+    let left = n - cnt.reduce((a, b) => a + b, 0);
+    raw.map((v, j) => [v - Math.floor(v), j]).sort((a, b) => b[0] - a[0])
+      .forEach(([, j]) => { if (left-- > 0) cnt[j]++; });
+    return cnt;
+  }
+
+  function activeList() {
+    return [aboutCell, ...S.wallOrder.map((uid) => cellByUid.get(uid)).filter(Boolean)];
+  }
+
+  function layoutClosed() {
+    const W = L.W, H = L.H;
+    const list = activeList();
+    for (const c of cells) c.inSet = false;
+    list.forEach((c) => { c.inSet = true; });
+    for (const c of cells) if (!c.inSet) hideCell(c);
+
+    if (S.wallOrder.length === 0) {
+      // nothing matches: a single About tile in the middle + message
+      const s = Math.min(W, H) * 0.3;
+      setTarget(aboutCell, (W - s) / 2, (H - s) / 2, s, s);
+      emptyEl.hidden = false;
+      return;
+    }
+    emptyEl.hidden = true;
+    fillRect(0, 0, W, H, list);
+    // keep About pinned top-left (first row, first cell) — already first in list
+  }
+
+  function regionsAround(px, py, pw, ph) {
+    return [
+      { x: 0, y: 0, w: L.W, h: py },
+      { x: 0, y: py + ph, w: L.W, h: L.H - py - ph },
+      { x: 0, y: py, w: px, h: ph },
+      { x: px + pw, y: py, w: L.W - px - pw, h: ph },
+    ];
+  }
+
+  function scatterOthers(others, regs) {
+    const cnt = allocate(regs, others.length);
+    const sorted = others.slice().sort((a, b) => (a.ty - b.ty) || (a.tx - b.tx));
+    const topL = sorted.slice(0, cnt[0]);
+    const botL = cnt[1] ? sorted.slice(sorted.length - cnt[1]) : [];
+    const midRaw = sorted.slice(cnt[0], sorted.length - cnt[1]);
+    const mid = midRaw.slice().sort((a, b) => (a.tx + a.tw / 2) - (b.tx + b.tw / 2));
+    const leftL = mid.slice(0, cnt[2]);
+    const rightL = mid.slice(cnt[2], cnt[2] + cnt[3]);
+    [topL, botL, leftL, rightL].forEach((list, j) => fillRect(regs[j].x, regs[j].y, regs[j].w, regs[j].h, list));
+  }
+
+  function layoutOpenWork() {
+    const W = L.W, H = L.H;
+    const open = cellByUid.get(S.openUid);
+    if (!open) { layoutClosed(); return; }
+    const im = open.item.image || { width: 4, height: 5 };
+    const ar = clamp((im.width || 4) / (im.height || 5), 0.35, 2.6);
+    const paneW = Math.round(clamp(W * 0.27, 280, 400));
+    const maxBlockW = W * 0.82;
+    let ph = H * 0.84, pw = ph * ar;
+    if (pw + paneW > maxBlockW) { pw = Math.max(160, maxBlockW - paneW); ph = pw / ar; }
+    if (ph > H * 0.86) { ph = H * 0.86; pw = ph * ar; }
+    const gw = pw + paneW;
+    const px = Math.round((W - gw) / 2), py = Math.round((H - ph) / 2);
+    L.geom = { px, py, pw, ph, paneW, paneX: px + pw, gw };
+    for (const c of cells) c.inSet = false;
+    open.inSet = true;
+    setTarget(open, px, py, pw, ph);
+    detailEl.style.transform = 'translate3d(' + (px + pw) + 'px,' + py + 'px,0)';
+    detailEl.style.width = paneW + 'px';
+    detailEl.style.height = ph + 'px';
+    const others = cells.filter((c) => c !== open);
+    scatterOthers(others, regionsAround(px, py, gw, ph));
+    for (const c of cells) if (!c.inSet) hideCell(c);
+    emptyEl.hidden = true;
+  }
+
+  function layoutAbout() {
+    const W = L.W, H = L.H;
+    const pw = Math.round(Math.min(W * 0.62, 820));
+    const ph = Math.round(H * 0.84);
+    const px = Math.round((W - pw) / 2), py = Math.round((H - ph) / 2);
+    aboutEl.style.transform = 'translate3d(' + px + 'px,' + py + 'px,0)';
+    aboutEl.style.width = pw + 'px';
+    aboutEl.style.height = ph + 'px';
+    for (const c of cells) c.inSet = false;
+    hideCell(aboutCell);
+    const others = cells.filter((c) => c !== aboutCell);
+    scatterOthers(others, regionsAround(px, py, pw, ph));
+    emptyEl.hidden = true;
+  }
+
+  function layoutMobile() {
+    const W = L.W;
+    const cols = W < 480 ? 3 : 4;
+    const cw = W / cols;
+    const padTop = 46;
+    const list = [aboutCell, ...S.wallOrder.map((uid) => cellByUid.get(uid)).filter(Boolean)];
+    for (const c of cells) c.inSet = false;
+    list.forEach((c, i) => {
+      c.inSet = true;
+      const col = i % cols, row = Math.floor(i / cols);
+      setTarget(c, col * cw, padTop + row * cw, cw, cw);
+    });
+    for (const c of cells) if (!c.inSet) hideCell(c);
+    wall.style.height = (padTop + Math.ceil(list.length / cols) * cw) + 'px';
+    emptyEl.hidden = true;
+    snapAll();
+  }
+
+  function layout(initial) {
+    measure();
+    if (isMobile() && !S.openUid && !S.aboutOpen) {
+      layoutMobile();
+      if (!initial && !reducedMotion) wake();
+      return;
+    }
+    if (!isMobile()) wall.style.height = '';
+    if (S.aboutOpen) layoutAbout();
+    else if (S.openUid) layoutOpenWork();
+    else layoutClosed();
+    if (initial) assignBloom();
+    else if (reducedMotion) snapAll();
+    wake();
+  }
+
+  function assignBloom() {
+    const cx = L.W / 2, cy = L.H / 2;
+    const maxD = Math.hypot(cx, cy) || 1;
+    for (const c of cells) {
+      c.x = cx; c.y = cy; c.w = 0; c.h = 0;
+      c.vx = c.vy = c.vw = c.vh = 0;
+      c.hold = reducedMotion ? 0 : (Math.hypot(c.tx + c.tw / 2 - cx, c.ty + c.th / 2 - cy) / maxD) * 460 + Math.random() * 260;
+      c.sleep = false;
+    }
+  }
+
+  function writeCell(c) {
+    const el = c.el;
+    if (c.w < 0.6 || c.h < 0.6) {
+      el.style.opacity = '0';
+      el.style.pointerEvents = 'none';
+      el.style.visibility = 'hidden';
+      el.style.width = '0px';
+      el.style.height = '0px';
+      el.style.transform = 'translate3d(' + ((c.x + c.w / 2) | 0) + 'px,' + ((c.y + c.h / 2) | 0) + 'px,0)';
+      c.wasHidden = true;
+      return;
+    }
+    if (c.wasHidden !== false) { el.style.visibility = 'visible'; c.wasHidden = false; }
+    el.style.opacity = '';
+    el.style.pointerEvents = '';
+    el.style.width = c.w.toFixed(2) + 'px';
+    el.style.height = c.h.toFixed(2) + 'px';
+    el.style.transform = 'translate3d(' + c.x.toFixed(2) + 'px,' + c.y.toFixed(2) + 'px,0)';
+  }
+
+  function tick(now) {
+    const dt = Math.min(80, now - lastT);
+    lastT = now;
+    const steps = Math.max(1, Math.round(dt / 16.67));
+    let moving = false;
+    for (const c of cells) {
+      if (c.sleep) continue;
+      if (c.hold > 0) {
+        c.hold -= dt;
+        if (c.hold > 0) { moving = true; continue; }
+      }
+      for (let k = 0; k < steps; k++) {
+        c.vx = (c.vx + (c.tx - c.x) * K) * D; c.x += c.vx;
+        c.vy = (c.vy + (c.ty - c.y) * K) * D; c.y += c.vy;
+        c.vw = (c.vw + (c.tw - c.w) * K) * D; c.w += c.vw;
+        c.vh = (c.vh + (c.th - c.h) * K) * D; c.h += c.vh;
+      }
+      const dist = Math.abs(c.tx - c.x) + Math.abs(c.ty - c.y) + Math.abs(c.tw - c.w) + Math.abs(c.th - c.h);
+      const vel = Math.abs(c.vx) + Math.abs(c.vy) + Math.abs(c.vw) + Math.abs(c.vh);
+      if (dist < 0.35 && vel < 0.05) {
+        c.x = c.tx; c.y = c.ty; c.w = c.tw; c.h = c.th;
+        c.vx = c.vy = c.vw = c.vh = 0;
+        c.sleep = true;
+      } else moving = true;
+      writeCell(c);
+    }
+    if (moving) scheduleTick();
+    else running = false;
+  }
+
+  function scheduleTick() {
+    if (document.hidden) rafId = setTimeout(() => tick(performance.now()), 33);
+    else rafId = requestAnimationFrame(tick);
+  }
+
+  function wake() {
+    if (reducedMotion) { snapAll(); return; }
+    if (running) return;
+    running = true;
+    lastT = performance.now();
+    scheduleTick();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && running) { lastT = performance.now(); }
+  });
+
+  function snapAll() {
+    for (const c of cells) {
+      c.x = c.tx; c.y = c.ty; c.w = c.tw; c.h = c.th;
+      c.vx = c.vy = c.vw = c.vh = 0;
+      c.hold = 0; c.sleep = true;
+      writeCell(c);
+    }
+  }
+
+  // ------------------------------------------------------------- build cells
+  function buildCells() {
+    // About tile
+    aboutCell = {
+      el: document.createElement('div'), img: null, item: null, uid: '__about__', isAbout: true,
+      x: 0, y: 0, w: 0, h: 0, tx: 0, ty: 0, tw: 0, th: 0,
+      vx: 0, vy: 0, vw: 0, vh: 0, hold: 0, sleep: false, inSet: false,
+    };
+    aboutCell.el.className = 'cell about-cell';
+    aboutCell.el.setAttribute('role', 'button');
+    aboutCell.el.setAttribute('aria-label', 'About Janis');
+    aboutCell.el.innerHTML = '<div class="about-face"><b>About</b></div>';
+    cells.push(aboutCell);
+
+    S.imgLoaded = 0;
+    S.imgTotal = S.items.length;
+    root.style.setProperty('--n', S.items.length);
+    const frag = document.createDocumentFragment();
+    for (const item of S.items) {
+      const el = document.createElement('div');
+      el.className = 'cell work';
+      el.dataset.uid = item.uid;
+      const inner = document.createElement('div');
+      inner.className = 'inner';
+      const img = document.createElement('img');
+      img.alt = '';
+      img.decoding = 'async';
+      img.draggable = false;
+      img.loading = 'eager';
+      img.fetchPriority = 'low';
+      img.addEventListener('load', () => {
+        img.classList.add('ld'); S.imgLoaded++;
+        if (item.listing) el.classList.add('listed');
+      }, { once: true });
+      img.addEventListener('error', () => { img.classList.add('ld'); S.imgLoaded++; }, { once: true });
+      if (item.image) img.src = item.image.thumb;
+      inner.appendChild(img);
+      const label = document.createElement('span');
+      label.className = 'cell-label';
+      label.textContent = item.name + (item.listing ? ' · ' + fmtPrice(item.listing) : '');
+      el.appendChild(inner);
+      el.appendChild(label);
+      frag.appendChild(el);
+
+      const c = {
+        el, img, item, uid: item.uid, isAbout: false,
+        x: 0, y: 0, w: 0, h: 0, tx: 0, ty: 0, tw: 0, th: 0,
+        vx: 0, vy: 0, vw: 0, vh: 0, hold: 0, sleep: false, inSet: false,
+      };
+      cells.push(c);
+      cellByUid.set(item.uid, c);
+    }
+    wall.appendChild(aboutCell.el);
+    wall.appendChild(frag);
+  }
+
+  // ------------------------------------------------------------------ filter
+  function sortList(list, sort) {
+    const byNew = (a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''));
+    const s = {
+      newest: byNew,
+      oldest: (a, b) => -byNew(a, b),
+      az: (a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'en', { sensitivity: 'base' }),
+      price_asc: (a, b) => {
+        const pa = a.listing && a.listing.price != null ? a.listing.price : Infinity;
+        const pb = b.listing && b.listing.price != null ? b.listing.price : Infinity;
+        return pa - pb || byNew(a, b);
+      },
+      price_desc: (a, b) => {
+        const pa = a.listing && a.listing.price != null ? a.listing.price : -Infinity;
+        const pb = b.listing && b.listing.price != null ? b.listing.price : -Infinity;
+        return pb - pa || byNew(a, b);
+      },
+    }[sort] || byNew;
+    return list.slice().sort((a, b) => s(a, b) || String(a.uid).localeCompare(String(b.uid)));
+  }
+
+  function applyFilter(opts = {}) {
+    const f = S.filter;
+    const q = f.q.trim().toLowerCase();
+    const list = S.items.filter((it) => {
+      if (f.platform !== 'all' && it.platform !== f.platform) return false;
+      if (f.collection !== 'all' && it.collection_slug !== f.collection) return false;
+      if (f.sale && !it.listing) return false;
+      if (q) {
+        const hay = ((it.name || '') + ' ' + (it.collection || '') + ' ' + (it.description || '')).toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    S.filtered = sortList(list, f.sort);
+    const sig = [f.platform, f.collection, f.sale ? 1 : 0, q, f.sort, S.nonce].join('|');
+    S.wallOrder = shuffle(S.filtered, mulberry32(hashStr(sig))).map((it) => it.uid);
+    updateBarMeta();
+    renderIndexState();
+    if (S.openUid && !S.filtered.some((x) => x.uid === S.openUid)) closeOpen();
+    if (!opts.noLayout) layout();
+    updateArrows();
+    if (!opts.skipSync) syncHash();
+  }
+
+  function updateBarMeta() {
+    const f = S.filter;
+    const bits = [S.filtered.length + ' works'];
+    if (f.collection !== 'all') {
+      const c = S.meta && S.meta.collections.find((x) => x.slug === f.collection);
+      bits.push(c ? c.name : f.collection);
+    }
+    if (f.platform !== 'all') bits.push(f.platform === 'objkt' ? 'objkt.com' : 'transient.xyz');
+    if (f.sale) bits.push('for sale');
+    if (f.q) bits.push('“' + f.q + '”');
+    barMeta.textContent = bits.join(' · ');
+  }
+
+  // ------------------------------------------------------------- index panel
+  function renderIndexState() {
+    const f = S.filter;
+    const m = S.meta || { collections: [], platforms: {} };
+    const pc = $('#panel-count');
+    if (pc) pc.textContent = S.filtered.length + ' / ' + S.items.length + ' works';
+    $$('#platform-chips .chip').forEach((b) => b.classList.toggle('on', b.dataset.platform === f.platform));
+    const saleEl = $('#sale-only');
+    if (saleEl) saleEl.checked = !!f.sale;
+    const sortEl = $('#sort');
+    if (sortEl) sortEl.value = f.sort;
+    const searchEl = $('#search');
+    if (searchEl && document.activeElement !== searchEl) searchEl.value = f.q;
+    let html = '<button class="coll-item all ' + (f.collection === 'all' ? 'on' : '') + '" data-slug="all"><span>All works</span><span class="n">' + S.items.length + '</span></button>';
+    for (const c of m.collections || []) {
+      html += '<button class="coll-item ' + (f.collection === c.slug ? 'on' : '') + '" data-slug="' + esc(c.slug) + '"><span>' + esc(c.name) + '</span><span class="n">' + c.count + '</span></button>';
+    }
+    const grid = $('#coll-grid');
+    if (grid) grid.innerHTML = html;
+  }
+
+  function openPanel() {
+    if (!S.meta) return;
+    S.panelOpen = true;
+    closeWalletMenu();
+    renderIndexState();
+    panelEl.classList.add('open');
+    setTimeout(() => { const s = $('#search'); if (s) s.focus(); }, 80);
+  }
+  function closePanel() {
+    if (!S.panelOpen) return;
+    S.panelOpen = false;
+    panelEl.classList.remove('open');
+    if (document.activeElement && panelEl.contains(document.activeElement)) document.activeElement.blur();
+  }
+
+  // ------------------------------------------------------------------- about
+  function renderAbout() {
+    const a = S.about || { title: 'About', name: 'Janis', tagline: '', paragraphs: [], links: [], footer: '' };
+    const links = (a.links || []).map((l) => '<a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.label) + ' ↗</a>').join('');
+    const paras = (a.paragraphs || []).map((p) => '<p>' + esc(p) + '</p>').join('');
+    aboutEl.innerHTML =
+      '<div class="ab-inner">' +
+        '<div class="ab-kicker">' + esc(a.title || 'About') + (a.handle ? ' · @' + esc(a.handle) : '') + '</div>' +
+        '<h1 class="ab-name">' + esc(a.name || 'Janis') + '</h1>' +
+        (a.tagline ? '<p class="ab-tagline">' + esc(a.tagline) + '</p>' : '') +
+        '<div class="ab-text">' + paras + '</div>' +
+        (a.contact ? '<div class="ab-contact">' + esc(a.contact) + '</div>' : '') +
+        '<div class="ab-links">' + links + '</div>' +
+        '<div class="ab-footer"><span>' + esc(a.footer || '') + '</span>' +
+          (a.editable ? '<a href="/admin">Edit content</a>' : '') +
+        '</div>' +
+      '</div>';
+  }
+
+  function openAbout() {
+    closePanel(); closeWalletMenu();
+    S.aboutOpen = true; S.openUid = null;
+    detailEl.classList.remove('show');
+    renderAbout();
+    aboutEl.classList.add('show');
+    root.classList.add('has-open');
+    if (isMobile()) document.body.classList.add('modal-open');
+    for (const c of cells) c.el.classList.remove('is-open');
+    layout();
+    updateArrows();
+    syncHash();
+    aboutEl.scrollTop = 0;
+  }
+
+  // ------------------------------------------------------------------ detail
+  function renderDetail(item) {
+    const img = item.image || {};
+    const Ls = item.listing;
+    const isObj = item.platform === 'objkt';
+    const platformName = isObj ? 'objkt.com' : 'transient.xyz';
+    const byline = esc(item.artist || 'Janis') + (item.collaborators && item.collaborators.length ? ' with ' + esc(item.collaborators.join(', ')) : '');
+    let action = '';
+    if (Ls && isObj && Ls.currency === 'XTZ') {
+      action =
+        '<div class="d-price-row"><div class="d-price">' + esc(fmtPrice(Ls)) + '</div>' +
+        '<div class="d-price-note">' + (Ls.amount_left > 1 ? esc(Ls.amount_left) + ' editions available' : '1 edition') + ' · objkt order book</div></div>' +
+        '<button class="d-btn" id="btn-buy">Buy now</button>' +
+        '<div class="d-status" id="buy-status"></div>';
+    } else if (Ls && !isObj) {
+      const kind = Ls.type === 'RESERVE_AUCTION' ? 'Live auction · reserve ' + fmtPrice(Ls) : 'Listed · ' + fmtPrice(Ls);
+      action =
+        '<div class="d-price-row"><div class="d-price">' + esc(fmtPrice(Ls)) + '</div>' +
+        '<div class="d-price-note">' + esc(kind) + ' · transient.xyz</div></div>' +
+        '<button class="d-btn" id="btn-transient">Bid on transient.xyz ↗</button>' +
+        '<div class="d-status">Ethereum checkout on transient.xyz opens on their site — in-wallet order book here is next.</div>';
+    } else if (Ls) {
+      action =
+        '<div class="d-price-row"><div class="d-price">' + esc(fmtPrice(Ls)) + '</div><div class="d-price-note">Listed on objkt</div></div>' +
+        '<a class="d-btn" href="' + esc(Ls.url || item.url) + '" target="_blank" rel="noopener">Buy on objkt ↗</a>';
+    } else {
+      action =
+        '<div class="d-price-note">' + (isObj ? 'Not listed — make an offer on objkt.com' : 'Not currently listed on transient.xyz') + '</div>' +
+        '<a class="d-btn ghost" href="' + esc(item.url) + '" target="_blank" rel="noopener">View on ' + platformName + ' ↗</a>';
+    }
+    const mediaLink = (item.media_type && item.media_type !== 'image')
+      ? '<a class="d-link" target="_blank" rel="noopener" href="' + esc(gatewayUrl(item.artifact_uri)) + '">Original media · ' + esc((item.mime || '').replace('application/', '').toUpperCase()) + ' ↗</a>'
+      : '';
+    detailEl.innerHTML =
+      '<button class="d-close" id="d-close" aria-label="Close">×</button>' +
+      '<div class="detail-media"><img src="' + esc(img.detail || '') + '" alt="' + esc(item.name) + '"></div>' +
+      '<div class="detail-body">' +
+        '<div class="d-kicker">' + esc(item.collection) + ' · ' + platformName + '</div>' +
+        '<h2 class="d-title">' + esc(item.name) + '</h2>' +
+        '<div class="d-byline">' + byline + '</div>' +
+        (item.description ? '<p class="d-desc">' + esc(item.description) + '</p>' : '') +
+        mediaLink +
+        '<div class="d-stats">' +
+          '<div class="stat"><span>Created</span><b>' + esc(fmtDate(item.created_at)) + '</b></div>' +
+          '<div class="stat"><span>Editions</span><b>' + esc(item.supply) + '</b></div>' +
+          '<div class="stat"><span>Owners</span><b>' + esc(item.owners) + '</b></div>' +
+          '<div class="stat"><span>Token</span><b title="' + esc(item.contract) + '">#' + esc(item.token_id) + '</b></div>' +
+        '</div>' +
+        '<div class="d-action">' + action + '</div>' +
+        '<div class="d-print">' +
+          '<button class="d-btn ghost" id="btn-print">Order a fine-art print</button>' +
+          '<div class="d-note">Archival giclée · ships worldwide · from our print partner</div>' +
+        '</div>' +
+        '<div class="d-foot">' +
+          '<a class="d-link" href="' + esc(item.url) + '" target="_blank" rel="noopener">View on ' + platformName + ' ↗</a>' +
+          '<button class="d-link" id="btn-copy">Copy link</button>' +
+        '</div>' +
+      '</div>';
+
+    const q = (sel) => $(sel, detailEl);
+    if (q('#d-close')) q('#d-close').onclick = (e) => { e.stopPropagation(); closeOpen(); };
+    if (q('#btn-copy')) q('#btn-copy').onclick = (e) => { e.stopPropagation(); copyWorkLink(item); };
+    if (q('#btn-print')) q('#btn-print').onclick = (e) => { e.stopPropagation(); openPrint(item); };
+    if (q('#btn-buy')) q('#btn-buy').onclick = (e) => { e.stopPropagation(); onBuyClick(item); };
+    if (q('#btn-transient')) q('#btn-transient').onclick = (e) => { e.stopPropagation(); window.open(item.listing.url, '_blank', 'noopener'); };
+    updateBuyButton(item);
+  }
+
+  function setBuyStatus(html, kind) {
+    const el = $('#buy-status', detailEl);
+    if (!el) return;
+    el.className = 'd-status' + (kind ? ' ' + kind : '');
+    el.innerHTML = html;
+  }
+
+  function updateBuyButton(item) {
+    if (!item || S.openUid !== item.uid) return;
+    const btn = $('#btn-buy', detailEl);
+    if (!btn) return;
+    const armed = !!S.buyArmed[item.uid];
+    if (!S.wallet.tez) {
+      btn.textContent = armed ? 'Connecting wallet…' : 'Connect Tezos wallet & buy';
+      btn.classList.remove('armed');
+      btn.disabled = false;
+    } else if (!armed) {
+      btn.textContent = 'Buy now · ' + fmtPrice(item.listing);
+      btn.classList.remove('armed');
+      btn.disabled = false;
+    } else {
+      btn.textContent = 'Confirm purchase · ' + fmtPrice(item.listing);
+      btn.classList.add('armed');
+      btn.disabled = false;
+    }
+  }
+
+  function updateBuyButtonNow() {
+    if (S.openUid) {
+      const it = S.byUid.get(S.openUid);
+      if (it) updateBuyButton(it);
+    }
+  }
+
+  function selectWork(uid) {
+    const item = S.byUid.get(uid);
+    if (!item) return;
+    S.aboutOpen = false;
+    S.openUid = uid;
+    aboutEl.classList.remove('show');
+    renderDetail(item);
+    root.classList.add('has-open');
+    for (const c of cells) c.el.classList.toggle('is-open', c.uid === uid);
+    layout();
+    detailEl.classList.add('show');
+    detailEl.scrollTop = 0;
+    updateArrows();
+    syncHash();
+    if (isMobile()) { window.scrollTo(0, 0); document.body.classList.add('modal-open'); }
+  }
+
+  function openWork(uid) {
+    if (!S.byUid.has(uid)) return;
+    closePanel(); closeWalletMenu();
+    selectWork(uid);
+  }
+
+  function closeOpen() {
+    if (!S.openUid && !S.aboutOpen) return;
+    S.openUid = null; S.aboutOpen = false;
+    detailEl.classList.remove('show');
+    aboutEl.classList.remove('show');
+    root.classList.remove('has-open');
+    document.body.classList.remove('modal-open');
+    for (const c of cells) c.el.classList.remove('is-open');
+    layout();
+    updateArrows();
+    syncHash();
+  }
+
+  function updateArrows() {
+    const show = !!S.openUid && S.filtered.length > 1 && !isMobile();
+    prevBtn.classList.toggle('show', show);
+    nextBtn.classList.toggle('show', show);
+  }
+
+  function step(dir) {
+    if (!S.openUid) return;
+    const idx = S.filtered.findIndex((x) => x.uid === S.openUid);
+    if (idx < 0) return;
+    const nxt = S.filtered[(idx + dir + S.filtered.length) % S.filtered.length];
+    if (nxt && nxt.uid !== S.openUid) selectWork(nxt.uid);
+  }
+
+  function copyWorkLink(item) {
+    const url = location.origin + location.pathname + '?work=' + encodeURIComponent(item.uid);
+    const fallback = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed'; ta.style.left = '-9999px'; ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        toast('Link copied');
+      } catch (e) {
+        toast('Copy failed — ' + url);
+      }
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(() => toast('Link copied')).catch(fallback);
+    } else {
+      fallback();
+    }
+  }
+
+  function syncHash() {
+    if (!S.meta) return;
+    const p = new URLSearchParams(location.search);
+    if (S.openUid) p.set('work', S.openUid); else p.delete('work');
+    for (const [k, v] of [['c', S.filter.collection], ['platform', S.filter.platform], ['q', S.filter.q], ['sort', S.filter.sort]]) {
+      if (v && v !== 'all' && v !== 'newest') p.set(k, v); else p.delete(k);
+    }
+    if (S.filter.sale) p.set('sale', '1'); else p.delete('sale');
+    const qs = p.toString();
+    try { history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '')); } catch (e) { /* ignore */ }
+  }
+
+  // ------------------------------------------------------------------ wallet
+  function loadWalletScript() {
+    if (window.JanisWallet) return Promise.resolve();
+    if (S.walletScript) return S.walletScript;
+    S.walletScript = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = '/vendor/janis-wallet.js';
+      s.async = true;
+      s.onload = () => {
+        if (!window.JanisWallet) { reject(new Error('Wallet bundle missing')); return; }
+        try {
+          window.JanisWallet.onChange((st) => {
+            S.wallet = st;
+            updateWalletUI();
+            updateBuyButtonNow();
+          });
+        } catch (e) { /* ignore */ }
+        resolve();
+      };
+      s.onerror = () => reject(new Error('Could not load wallet bundle'));
+      document.head.appendChild(s);
+    });
+    return S.walletScript;
+  }
+
+  function updateWalletUI() {
+    const btn = $('#btn-wallet');
+    if (!btn) return;
+    const tez = S.wallet && S.wallet.tez, evm = S.wallet && S.wallet.evm;
+    if (tez) { btn.textContent = 'Tezos ' + shortAddr(tez.address); btn.classList.add('connected'); }
+    else if (evm) { btn.textContent = 'Eth ' + shortAddr(evm.address); btn.classList.add('connected'); }
+    else { btn.textContent = 'Connect'; btn.classList.remove('connected'); }
+    if (walletMenu && !walletMenu.hidden) renderWalletMenu();
+  }
+
+  function closeWalletMenu() { if (walletMenu) walletMenu.hidden = true; }
+
+  function renderWalletMenu() {
+    const tez = S.wallet && S.wallet.tez, evm = S.wallet && S.wallet.evm;
+    let html = '<div class="wm-title">Wallet</div>';
+    if (tez) {
+      html += '<div class="wm-acct"><div>Tezos' +
+        (tez.balanceMutez != null ? ' · <span class="bal">' + trimNum(tez.balanceMutez / 1e6) + ' XTZ</span>' : '') +
+        '</div><code>' + esc(tez.address) + '</code><br><button class="wm-disconnect" data-act="tez-off">Disconnect Tezos</button></div>';
+    } else {
+      html += '<button class="wm-btn" data-act="tez-on">Connect Tezos wallet<small>Beacon · Temple, Kukai, Umami, Plenty · buys from the objkt order book</small></button>';
+    }
+    if (evm) {
+      html += '<div class="wm-acct"><div>Ethereum · chain ' + esc(evm.chainId) + '</div><code>' + esc(evm.address) + '</code><br><button class="wm-disconnect" data-act="evm-off">Disconnect Ethereum</button></div>';
+    } else {
+      html += '<button class="wm-btn" data-act="evm-on">Connect Ethereum wallet<small>MetaMask &amp; injected wallets · for transient.xyz (checkout integration next)</small></button>';
+    }
+    walletMenu.innerHTML = html;
+    $$('[data-act]', walletMenu).forEach((b) => {
+      b.onclick = async (ev) => {
+        ev.stopPropagation();
+        try {
+          b.disabled = true;
+          if (b.dataset.act === 'tez-on') {
+            await window.JanisWallet.connectTezos();
+          } else if (b.dataset.act === 'tez-off') {
+            await window.JanisWallet.disconnectTezos();
+            S.buyArmed = {};
+          } else if (b.dataset.act === 'evm-on') {
+            await window.JanisWallet.connectEvm();
+          } else if (b.dataset.act === 'evm-off') {
+            window.JanisWallet.disconnectEvm();
+          }
+          S.wallet = window.JanisWallet.getState();
+          updateWalletUI();
+          updateBuyButtonNow();
+        } catch (err) {
+          toast(((err && err.message) || 'Wallet connection cancelled').slice(0, 120));
+          renderWalletMenu();
+        }
+      };
+    });
+  }
+
+  async function onWalletClick(e) {
+    e.stopPropagation();
+    if (!window.JanisWallet) {
+      const btn = $('#btn-wallet');
+      const prev = btn.textContent;
+      btn.textContent = 'Loading…';
+      try {
+        await loadWalletScript();
+        const st = await window.JanisWallet.restore();
+        S.wallet = st || { tez: null, evm: null };
+      } catch (err) {
+        btn.textContent = prev;
+        toast('Wallet unavailable');
+        return;
+      }
+      updateWalletUI();
+    }
+    if (walletMenu.hidden) {
+      renderWalletMenu();
+      walletMenu.hidden = false;
+    } else {
+      walletMenu.hidden = true;
+    }
+  }
+
+  async function onBuyClick(item) {
+    const Ls = item.listing;
+    if (!Ls || item.platform !== 'objkt' || Ls.currency !== 'XTZ') return;
+    const btn = $('#btn-buy', detailEl);
+    try {
+      if (!window.JanisWallet) {
+        if (btn) { btn.disabled = true; }
+        setBuyStatus('Loading wallet…');
+        await loadWalletScript();
+        if (btn) btn.disabled = false;
+      }
+      let st = window.JanisWallet.getState();
+      if (!st.tez) {
+        setBuyStatus('Approve the connection in your Tezos wallet…');
+        if (btn) btn.disabled = true;
+        await window.JanisWallet.connectTezos();
+        st = window.JanisWallet.getState();
+        S.wallet = st;
+        updateWalletUI();
+        if (btn) btn.disabled = false;
+        if (!st.tez) { setBuyStatus('Wallet not connected.', 'err'); return; }
+      }
+      if (!S.buyArmed[item.uid]) {
+        S.buyArmed[item.uid] = true;
+        updateBuyButton(item);
+        setBuyStatus('Ready to buy <b>' + esc(item.name) + '</b> for <b>' + esc(fmtPrice(Ls)) + '</b>. Click confirm, then approve in your wallet.');
+        return;
+      }
+      if (btn) { btn.disabled = true; btn.classList.remove('armed'); }
+      setBuyStatus('Confirm the transaction in your wallet…');
+      const res = await window.JanisWallet.buyObjkt({
+        contract: Ls.marketplace_contract || Ls.marketplace,
+        marketplace: Ls.marketplace_contract || Ls.marketplace,
+        askId: Ls.ask_id,
+        priceMutez: Ls.price_mutez,
+        amount: 1,
+      });
+      const link = 'https://tzkt.io/' + esc(res.hash);
+      S.buyArmed[item.uid] = false;
+      if (btn) btn.disabled = false;
+      updateBuyButton(item);
+      if (res.confirmed) setBuyStatus('Purchase confirmed ✓ <a href="' + link + '" target="_blank" rel="noopener">view on tzkt ↗</a>', 'ok');
+      else setBuyStatus('Transaction submitted ✓ <a href="' + link + '" target="_blank" rel="noopener">track on tzkt ↗</a>', 'ok');
+      toast('Purchase submitted · ' + shortHash(res.hash));
+    } catch (err) {
+      console.error(err);
+      let msg = (err && (err.message || err.description)) || String(err);
+      if (err && err.data && err.data.message) msg = err.data.message;
+      setBuyStatus('Purchase failed: ' + esc(String(msg).slice(0, 240)), 'err');
+      S.buyArmed[item.uid] = false;
+      const b = $('#btn-buy', detailEl);
+      if (b) b.disabled = false;
+      updateBuyButton(item);
+    }
+  }
+
+  // ------------------------------------------------------------------- print
+  async function openPrint(item) {
+    if (!item.image) { toast('No cached image for this work'); return; }
+    const content = $('#print-content');
+    content.innerHTML = '<div class="pr-kicker">Fine-art print</div><div class="pr-title">' + esc(item.name) + '</div><div class="pr-status">Loading print options…</div>';
+    if (!printDialog.open) printDialog.showModal();
+    let opts;
+    try {
+      if (!S.print.options) S.print.options = await fetchJSON('/api/print/options');
+      opts = S.print.options;
+    } catch (e) {
+      content.innerHTML = '<div class="pr-kicker">Fine-art print</div><div class="pr-title">' + esc(item.name) + '</div><div class="pr-status err">Could not load print options. Please try again.</div>';
+      return;
+    }
+    S.print.quote = null;
+    const sizeOpts = (opts.sizes || []).map((s) => '<option value="' + esc(s.id) + '">' + esc(s.label) + ' — $' + esc(s.base) + '</option>').join('');
+    const paperOpts = (opts.papers || []).map((p) => '<option value="' + esc(p.id) + '">' + esc(p.label) + (p.add ? ' (+$' + esc(p.add) + ')' : '') + '</option>').join('');
+    const countryOpts = (opts.countries || []).map((c) => '<option value="' + esc(c.code) + '">' + esc(c.label) + ' (+$' + esc(c.shipping) + ' ship)</option>').join('');
+    const qtyOpts = [1, 2, 3, 4, 5].map((n) => '<option value="' + n + '">' + n + '</option>').join('');
+    content.innerHTML =
+      '<div class="pr-kicker">Fine-art print · ' + esc(item.collection) + '</div>' +
+      '<div class="pr-title">' + esc(item.name) + '</div>' +
+      '<div class="pr-sub">' + esc(item.artist || 'Janis') + ' · archival giclée · print on demand</div>' +
+      '<form id="pr-form" novalidate>' +
+        '<div class="pr-grid">' +
+          '<div class="pr-field"><label for="pr-size">Size</label><select id="pr-size">' + sizeOpts + '</select></div>' +
+          '<div class="pr-field"><label for="pr-paper">Paper</label><select id="pr-paper">' + paperOpts + '</select></div>' +
+          '<div class="pr-field"><label for="pr-qty">Quantity</label><select id="pr-qty">' + qtyOpts + '</select></div>' +
+          '<div class="pr-field"><label for="pr-country">Ship to</label><select id="pr-country">' + countryOpts + '</select></div>' +
+          '<div class="pr-field wide"><label for="pr-name">Full name</label><input id="pr-name" autocomplete="name" required></div>' +
+          '<div class="pr-field wide"><label for="pr-email">Email</label><input id="pr-email" type="email" autocomplete="email" required></div>' +
+          '<div class="pr-field wide"><label for="pr-addr1">Street address</label><input id="pr-addr1" autocomplete="address-line1" required></div>' +
+          '<div class="pr-field wide"><label for="pr-addr2">Apartment, suite (optional)</label><input id="pr-addr2" autocomplete="address-line2"></div>' +
+          '<div class="pr-field"><label for="pr-city">City</label><input id="pr-city" autocomplete="address-level2" required></div>' +
+          '<div class="pr-field"><label for="pr-region">State / region</label><input id="pr-region" autocomplete="address-level1"></div>' +
+          '<div class="pr-field"><label for="pr-postal">Postal code</label><input id="pr-postal" autocomplete="postal-code" required></div>' +
+        '</div>' +
+        '<div class="pr-breakdown" id="pr-breakdown"></div>' +
+        '<p class="pr-note">' + esc(opts.note || '') + '</p>' +
+        '<div class="pr-actions"><button type="submit" class="pr-btn" id="pr-submit">Place print order</button></div>' +
+        '<div class="pr-status" id="pr-status"></div>' +
+      '</form>';
+
+    const sizeEl = $('#pr-size'), paperEl = $('#pr-paper'), qtyEl = $('#pr-qty'), countryEl = $('#pr-country');
+    let qTimer = null;
+    const refreshQuote = async () => {
+      clearTimeout(qTimer);
+      const br = $('#pr-breakdown');
+      br.innerHTML = '<div class="pr-row"><span>Calculating…</span><span></span></div>';
+      try {
+        const data = await fetchJSON('/api/print/quote', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid: item.uid, size: sizeEl.value, paper: paperEl.value, qty: Number(qtyEl.value), country: countryEl.value }),
+        });
+        if (!data.ok) throw new Error(data.error || 'Quote failed');
+        const q = data.quote;
+        S.print.quote = q;
+        br.innerHTML =
+          '<div class="pr-row"><span>' + esc(q.size_label) + ' · ' + esc(q.paper_label) + '</span><span>$' + esc(q.unit_price) + '</span></div>' +
+          '<div class="pr-row"><span>Quantity</span><span>× ' + esc(q.qty) + '</span></div>' +
+          '<div class="pr-row"><span>Shipping · ' + esc(q.country_label) + '</span><span>$' + esc(q.shipping) + '</span></div>' +
+          '<div class="pr-row total"><span>Total</span><span>$' + esc(q.total) + ' ' + esc(q.currency) + '</span></div>';
+      } catch (err) {
+        br.innerHTML = '<div class="pr-row"><span>Quote unavailable</span><span>' + esc(String((err && err.message) || err).slice(0, 120)) + '</span></div>';
+      }
+    };
+    [sizeEl, paperEl, qtyEl, countryEl].forEach((el) => el.addEventListener('change', refreshQuote));
+    refreshQuote();
+
+    $('#pr-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const status = $('#pr-status');
+      const btn = $('#pr-submit');
+      const payload = {
+        uid: item.uid,
+        size: sizeEl.value,
+        paper: paperEl.value,
+        qty: Number(qtyEl.value),
+        country: countryEl.value,
+        customer: {
+          name: $('#pr-name').value.trim(),
+          email: $('#pr-email').value.trim(),
+          address1: $('#pr-addr1').value.trim(),
+          address2: $('#pr-addr2').value.trim(),
+          city: $('#pr-city').value.trim(),
+          region: $('#pr-region').value.trim(),
+          postal: $('#pr-postal').value.trim(),
+        },
+      };
+      if (!payload.customer.name || !payload.customer.email || !payload.customer.address1 || !payload.customer.city || !payload.customer.postal) {
+        status.className = 'pr-status err';
+        status.textContent = 'Please fill in name, email, street address, city and postal code.';
+        return;
+      }
+      btn.disabled = true;
+      status.className = 'pr-status';
+      status.textContent = 'Placing print order…';
+      try {
+        const data = await fetchJSON('/api/print/order', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+        });
+        if (!data.ok) throw new Error(data.error || 'Order failed');
+        content.innerHTML =
+          '<div class="pr-kicker">Fine-art print</div>' +
+          '<div class="pr-title">' + esc(item.name) + '</div>' +
+          '<div class="pr-done"><b>' + (data.mode === 'prodigi' ? 'Order placed' : 'Print request received') + '</b>' +
+            esc(data.message) + '<br><br>Total $' + esc(data.total) + ' ' + esc(data.currency) +
+            (data.mode === 'prodigi' && data.provider_order_id ? '<br>Lab reference: ' + esc(data.provider_order_id) : '') +
+          '</div>' +
+          '<div class="pr-actions"><button class="pr-btn alt" id="pr-done-close">Close</button></div>';
+        $('#pr-done-close').onclick = () => printDialog.close();
+        toast('Print reference ' + data.order_id);
+      } catch (err) {
+        btn.disabled = false;
+        status.className = 'pr-status err';
+        status.textContent = String((err && err.message) || err).slice(0, 240);
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------- toast
+  let toastTimer = null;
+  function toast(msg, ms = 3200) {
+    if (!toastEl) return;
+    toastEl.textContent = msg;
+    toastEl.classList.add('on');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('on'), ms);
+  }
+
+  // ------------------------------------------------------------------- intro
+  function runIntro(skip) {
+    const s = skip || reducedMotion || sessionStorage.getItem('janis-intro');
+    if (s) {
+      root.classList.remove('intro');
+      loaderEl.style.display = 'none';
+      snapAll();
+      S.introDone = true;
+      return;
+    }
+    root.classList.add('intro');
+    const n = Math.max(1, S.wallOrder.length + 1);
+    const cols = Math.max(1, Math.round(Math.sqrt((n * L.W) / Math.max(1, L.H))));
+    const cellSide = L.W / cols;
+    loaderEl.style.setProperty('--loader', Math.round(clamp(cellSide * 2.1, 110, 250)) + 'px');
+    loaderCount.textContent = '0';
+    loaderTotal.textContent = '/ ' + S.imgTotal;
+    loaderEl.classList.add('on');
+    const started = performance.now();
+    S.introTimer = setInterval(() => {
+      loaderCount.textContent = String(Math.min(S.imgLoaded, S.imgTotal));
+      const elapsed = performance.now() - started;
+      if (S.imgLoaded >= S.imgTotal || elapsed > 3200) finishIntro();
+    }, 30);
+  }
+
+  function finishIntro() {
+    if (S.introDone) return;
+    S.introDone = true;
+    if (S.introTimer) { clearInterval(S.introTimer); S.introTimer = null; }
+    loaderCount.textContent = String(S.imgTotal);
+    root.classList.remove('intro');
+    loaderEl.classList.remove('on');
+    setTimeout(() => { loaderEl.style.display = 'none'; }, 700);
+    try { sessionStorage.setItem('janis-intro', '1'); } catch (e) { /* ignore */ }
+  }
+
+  // ------------------------------------------------------------------- events
+  function bindEvents() {
+    wall.addEventListener('click', (e) => {
+      if (e.target.closest('#detail, #about-view')) return;
+      if (S.openUid || S.aboutOpen) { closeOpen(); return; }
+      const cellEl = e.target.closest('.cell');
+      if (!cellEl) return;
+      if (cellEl === aboutCell.el) openAbout();
+      else if (cellEl.dataset.uid) openWork(cellEl.dataset.uid);
+    });
+
+    $('#btn-brand').addEventListener('click', () => {
+      S.filter = { platform: 'all', collection: 'all', sale: false, q: '', sort: 'newest' };
+      closePanel(); closeWalletMenu(); closeOpen();
+      applyFilter();
+    });
+    $('#btn-index').addEventListener('click', (e) => { e.stopPropagation(); if (S.panelOpen) closePanel(); else openPanel(); });
+    $('#btn-about').addEventListener('click', (e) => { e.stopPropagation(); if (S.aboutOpen) closeOpen(); else openAbout(); });
+    $('#btn-wallet').addEventListener('click', onWalletClick);
+
+    $('#panel-close').addEventListener('click', closePanel);
+    $('#platform-chips').addEventListener('click', (e) => {
+      const b = e.target.closest('.chip'); if (!b) return;
+      S.filter.platform = b.dataset.platform;
+      applyFilter();
+    });
+    $('#sale-only').addEventListener('change', (e) => { S.filter.sale = e.target.checked; applyFilter(); });
+    $('#sort').addEventListener('change', (e) => { S.filter.sort = e.target.value; applyFilter(); });
+    let searchTimer = null;
+    $('#search').addEventListener('input', (e) => {
+      clearTimeout(searchTimer);
+      const v = e.target.value;
+      searchTimer = setTimeout(() => { S.filter.q = v; applyFilter(); }, 180);
+    });
+    $('#coll-grid').addEventListener('click', (e) => {
+      const b = e.target.closest('.coll-item'); if (!b) return;
+      const slug = b.dataset.slug;
+      S.filter.collection = (slug === 'all' || S.filter.collection === slug) ? 'all' : slug;
+      applyFilter();
+      closePanel();
+    });
+
+    prevBtn.addEventListener('click', (e) => { e.stopPropagation(); step(-1); });
+    nextBtn.addEventListener('click', (e) => { e.stopPropagation(); step(1); });
+
+    printDialog.addEventListener('click', (e) => { if (e.target === printDialog) printDialog.close(); });
+    $('#print-close').addEventListener('click', () => printDialog.close());
+
+    document.addEventListener('click', (e) => {
+      if (!walletMenu.hidden && !e.target.closest('#wallet-menu, #btn-wallet')) closeWalletMenu();
+    });
+    document.addEventListener('keydown', (e) => {
+      const tag = (e.target && e.target.tagName || '').toLowerCase();
+      const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+      if (printDialog.open) return;
+      if (e.key === 'Escape') {
+        if (S.panelOpen) { closePanel(); return; }
+        if (!walletMenu.hidden) { closeWalletMenu(); return; }
+        if (S.openUid || S.aboutOpen) { closeOpen(); return; }
+      }
+      if (typing) return;
+      if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && S.openUid && !S.panelOpen) {
+        e.preventDefault(); step(e.key === 'ArrowLeft' ? -1 : 1); return;
+      }
+      if ((e.key === '/' || e.key === 's' || e.key === 'S') && !S.panelOpen) {
+        e.preventDefault(); openPanel(); return;
+      }
+    });
+
+    // skip intro on first interaction
+    const skipHandler = () => { if (!S.introDone) finishIntro(); };
+    wall.addEventListener('pointerdown', skipHandler, { once: true });
+    window.addEventListener('keydown', (e) => {
+      if (!S.introDone && (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ')) finishIntro();
+    });
+
+    window.addEventListener('resize', () => {
+      clearTimeout(bindEvents._rt);
+      bindEvents._rt = setTimeout(() => {
+        measure();
+        if (isMobile()) { layoutMobile(); return; }
+        wall.style.height = '';
+        layout();
+        snapAll();
+      }, 120);
+    });
+  }
+
+  // --------------------------------------------------------------------- boot
+  async function boot() {
+    let cat;
+    try {
+      cat = await fetchJSON('/api/catalog');
+    } catch (e) {
+      try { cat = await fetchJSON('data/catalog.json'); }
+      catch (e2) {
+        document.body.innerHTML = '<p style="padding:24px;font:14px Helvetica,Arial,sans-serif">Could not load the catalogue. Start the server with <code>python3 server.py</code> and reload.</p>';
+        return;
+      }
+    }
+    S.meta = cat.meta || {};
+    S.items = Array.isArray(cat.items) ? cat.items : [];
+    S.byUid = new Map(S.items.map((it) => [it.uid, it]));
+    try { S.about = await fetchJSON('/api/about'); } catch (e) { S.about = null; }
+
+    const df = (S.meta.organization && S.meta.organization.default_filter) || {};
+    S.filter = {
+      platform: df.platform || 'all',
+      collection: df.collection || 'all',
+      sale: !!df.sale,
+      q: '',
+      sort: df.sort || 'newest',
+    };
+    const slugs = new Set((S.meta.collections || []).map((c) => c.slug));
+    const urlp = new URLSearchParams(location.search);
+    if (urlp.get('c') && slugs.has(urlp.get('c'))) S.filter.collection = urlp.get('c');
+    if (['all', 'objkt', 'transient'].includes(urlp.get('platform'))) S.filter.platform = urlp.get('platform');
+    if (urlp.get('sale') === '1') S.filter.sale = true;
+    if (urlp.get('q')) S.filter.q = urlp.get('q');
+    if (['newest', 'oldest', 'az', 'price_asc', 'price_desc'].includes(urlp.get('sort'))) S.filter.sort = urlp.get('sort');
+    const deepWork = urlp.get('work');
+    if (deepWork) {
+      S.nonce = 7; // stable layout for shared links
+      if (!S.items.some((it) => it.uid === deepWork)) { /* unknown id: ignore */ }
+      else if (S.filter.collection !== 'all' || S.filter.platform !== 'all' || S.filter.sale || S.filter.q) {
+        // if the filters hide the deep-linked work, drop the filters so it is reachable with ← →
+        const visible = S.items.some((it) => it.uid === deepWork
+          && (S.filter.collection === 'all' || it.collection_slug === S.filter.collection)
+          && (S.filter.platform === 'all' || it.platform === S.filter.platform)
+          && (!S.filter.sale || it.listing));
+        if (!visible) { S.filter.collection = 'all'; S.filter.platform = 'all'; S.filter.sale = false; S.filter.q = ''; }
+      }
+    }
+
+    measure();
+    buildCells();
+    renderAbout();
+    applyFilter({ skipSync: true, noLayout: true });
+    layout(true);
+    runIntro(!!deepWork);
+    bindEvents();
+    updateWalletUI();
+    if (deepWork && S.byUid.has(deepWork)) {
+      setTimeout(() => openWork(deepWork), 60);
+    }
+    window.__janis = { S, layout, cells, cellByUid, applyFilter, openWork, openAbout, closeOpen, selectWork };
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
+})();

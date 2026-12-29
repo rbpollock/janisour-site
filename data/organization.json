@@ -1,0 +1,12 @@
+{
+  "collection_order": [],
+  "collection_renames": {},
+  "hidden_collections": [],
+  "default_filter": {
+    "platform": "all",
+    "collection": "all",
+    "sale": false,
+    "sort": "newest"
+  },
+  "updated_at": "2026-12-28T00:00:00+00:00"
+}

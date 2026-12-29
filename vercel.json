@@ -1,0 +1,19 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "cleanUrls": true,
+  "trailingSlash": false,
+  "rewrites": [
+    { "source": "/admin", "destination": "/admin.html" }
+  ],
+  "functions": {
+    "api/catalog.py": { "maxDuration": 60, "includeFiles": "data/*.json" },
+    "api/health.py": { "maxDuration": 30, "includeFiles": "data/*.json" },
+    "api/about.py": { "maxDuration": 30, "includeFiles": "data/*.json" },
+    "api/organization.py": { "maxDuration": 30, "includeFiles": "data/*.json" },
+    "api/refresh.py": { "maxDuration": 30, "includeFiles": "data/*.json" },
+    "api/print/options.py": { "maxDuration": 30, "includeFiles": "data/*.json" },
+    "api/print/quote.py": { "maxDuration": 30, "includeFiles": "data/*.json" },
+    "api/print/order.py": { "maxDuration": 60, "includeFiles": "data/*.json" },
+    "api/print/orders.py": { "maxDuration": 30, "includeFiles": "data/*.json" }
+  }
+}
