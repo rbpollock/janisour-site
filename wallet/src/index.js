@@ -5,7 +5,7 @@
 import { Buffer as NodeBuffer } from "buffer";
 import processShim from "process";
 import { TezosToolkit, MichelsonMap } from "@taquito/taquito";
-import { BeaconWallet } from "@taquito/beacon-wallet";
+import { BeaconWallet, BeaconEvent } from "@taquito/beacon-wallet";
 import { NetworkType, PermissionScope } from "@airgap/beacon-sdk";
 import { BrowserProvider } from "ethers";
 
@@ -46,26 +46,56 @@ async function getBeacon() {
     network: { type: NetworkType.MAINNET },
     ...(wcProjectId ? { walletConnectOptions: { projectId: wcProjectId } } : {}),
   });
+  // React to account changes / permission grants from the wallet even if they
+  // land slightly after requestPermissions() resolves (esp. mobile P2P relays).
+  try {
+    beacon.subscribeToEvent(BeaconEvent.ACTIVE_ACCOUNT_SET, () => { refreshTezos(); }).catch(() => {});
+    beacon.subscribeToEvent(BeaconEvent.PERMISSION_REQUEST_SUCCESS, () => { refreshTezos(); }).catch(() => {});
+  } catch (e) { /* ignore */ }
   return beacon;
 }
 
-async function refreshTezos() {
+function withTimeout(promise, ms) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("timeout")), ms);
+    Promise.resolve(promise).then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); }
+    );
+  });
+}
+
+// Balance comes from an RPC call and must never block showing the connected wallet.
+async function fetchBalance(address) {
+  try {
+    const bal = await withTimeout(Tezos.tz.getBalance(address), 8000);
+    const n = typeof bal.toNumber === "function" ? bal.toNumber() : Number(bal);
+    if (state.tez && state.tez.address === address && state.tez.balanceMutez !== n) {
+      state.tez = { ...state.tez, balanceMutez: n };
+      emit();
+    }
+  } catch (e) { /* RPC slow/blocked — keep the address, balance stays null */ }
+}
+
+async function refreshTezos(keepExisting = false) {
   try {
     const b = await getBeacon();
     const acct = await b.getActiveAccount();
     if (acct && acct.address) {
       Tezos.setWalletProvider(b);
-      let balance = null;
-      try {
-        const bal = await Tezos.tz.getBalance(acct.address);
-        balance = typeof bal.toNumber === "function" ? bal.toNumber() : Number(bal);
-      } catch (e) { /* RPC may be slow; address is still valid */ }
-      state.tez = { address: acct.address, balanceMutez: balance, network: acct.network ? acct.network.type : "mainnet" };
-    } else {
+      const same = state.tez && state.tez.address === acct.address;
+      state.tez = {
+        address: acct.address,
+        balanceMutez: same ? state.tez.balanceMutez : null,
+        network: acct.network ? acct.network.type : "mainnet",
+      };
+      emit();
+      fetchBalance(acct.address);
+    } else if (!keepExisting) {
       state.tez = null;
     }
   } catch (e) {
-    state.tez = null;
+    if (!keepExisting) state.tez = null;
   }
   emit();
   return state.tez;
@@ -75,8 +105,18 @@ async function connectTezos() {
   const b = await getBeacon();
   // Beacon v4.9 no longer accepts `network` here — it is set on the
   // BeaconWallet/DAppClient instance (see getBeacon). Only scopes are allowed.
-  await b.requestPermissions({ scopes: [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN] });
-  return refreshTezos();
+  const res = await b.requestPermissions({ scopes: [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN] });
+  // Show the connected account straight from the permission response; do not
+  // wait for any RPC call or a second Beacon lookup.
+  const addr = (res && (res.address || (res.accountInfo && res.accountInfo.address))) || null;
+  if (addr) {
+    Tezos.setWalletProvider(b);
+    state.tez = { address: addr, balanceMutez: null, network: "mainnet" };
+    emit();
+  }
+  // Reconcile with Beacon's persisted account (also fetches balance async).
+  const acct = await refreshTezos(!!addr);
+  return acct || state.tez;
 }
 
 async function disconnectTezos() {

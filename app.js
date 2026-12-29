@@ -833,7 +833,7 @@
     if (S.walletScript) return S.walletScript;
     S.walletScript = new Promise((resolve, reject) => {
       const s = document.createElement('script');
-      s.src = '/vendor/janis-wallet.js?v=3';
+      s.src = '/vendor/janis-wallet.js?v=4';
       s.async = true;
       s.onload = () => {
         if (!window.JanisWallet) { reject(new Error('Wallet bundle missing')); return; }
@@ -850,6 +850,23 @@
       document.head.appendChild(s);
     });
     return S.walletScript;
+  }
+
+  // If Beacon already holds a connected account from a previous visit, quietly
+  // load the wallet bundle and restore it so the site picks the session up
+  // without the visitor clicking Connect again (important after mobile wallet
+  // deep links that reload the tab).
+  function maybeRestoreWallet() {
+    try {
+      const persisted = localStorage.getItem('beacon:active-account');
+      if (!persisted || persisted === 'undefined' || persisted === 'null') return;
+      loadWalletScript().then(() => window.JanisWallet.restore()).then((st) => {
+        S.wallet = st || { tez: null, evm: null };
+        updateWalletUI();
+        updateAdminButton();
+        updateBuyButtonNow();
+      }).catch(() => {});
+    } catch (e) { /* storage unavailable — ignore */ }
   }
 
   // Show an Admin shortcut when the connected wallet is on the editor allowlist
@@ -1316,6 +1333,7 @@
     runIntro(!!deepWork);
     bindEvents();
     updateWalletUI();
+    maybeRestoreWallet();
     if (deepWork && S.byUid.has(deepWork)) {
       setTimeout(() => openWork(deepWork), 60);
     }
