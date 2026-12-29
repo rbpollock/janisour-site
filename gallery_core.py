@@ -199,6 +199,129 @@ def _sb_lines(value):
     return [ln.strip() for ln in re.split(r"\n+", value) if ln.strip()]
 
 
+def _hl_slug(value, fallback="highlight"):
+    s = re.sub(r"[^a-z0-9]+", "-", str(value or "").lower()).strip("-")[:60]
+    return s or fallback
+
+
+def _hl_safe_url(url, allow_relative=True):
+    u = str(url or "").strip()
+    if not u:
+        return ""
+    if allow_relative and u.startswith("/") and not u.startswith("//"):
+        return u[:600]
+    if re.match(r"^https?://", u, re.I):
+        return u[:600]
+    return ""
+
+
+def _clean_highlights(raw):
+    """Validate / normalise the highlights list (stored as bloks in Storyblok)."""
+    if not isinstance(raw, list):
+        return []
+    out, seen = [], set()
+    for item in raw[:60]:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()[:160]
+        if not title:
+            continue
+        slug = _hl_slug(item.get("slug") or title)
+        if slug in seen:
+            n = 2
+            while "%s-%d" % (slug, n) in seen:
+                n += 1
+            slug = "%s-%d" % (slug, n)
+        seen.add(slug)
+        photos = []
+        for ph in (item.get("photos") or [])[:24]:
+            if isinstance(ph, dict):
+                url = _hl_safe_url(ph.get("url"))
+                if url:
+                    photos.append({"url": url, "caption": str(ph.get("caption") or "").strip()[:160]})
+        quotes = []
+        for qt in (item.get("quotes") or [])[:30]:
+            if isinstance(qt, dict):
+                text = str(qt.get("text") or "").strip()[:1000]
+                if text:
+                    quotes.append({"text": text, "attribution": str(qt.get("attribution") or "").strip()[:160]})
+        links = []
+        for ln in (item.get("links") or [])[:8]:
+            if isinstance(ln, dict):
+                url = _hl_safe_url(ln.get("url"), allow_relative=False)
+                if url:
+                    links.append({"label": str(ln.get("label") or "").strip()[:120] or url, "url": url})
+        out.append({
+            "slug": slug,
+            "title": title,
+            "date": str(item.get("date") or "").strip()[:80],
+            "short": str(item.get("short") or "").strip()[:280],
+            "description": str(item.get("description") or "").strip()[:8000],
+            "photos": photos,
+            "quotes": quotes,
+            "links": links,
+        })
+    return out
+
+
+def _sb_highlights_from_bloks(bloks):
+    raw = []
+    for b in (bloks or []):
+        if not isinstance(b, dict):
+            continue
+        if b.get("component") and b.get("component") != "highlight":
+            continue
+        photos = []
+        for line in _sb_lines(b.get("photos")):
+            url, sep, cap = line.partition("|")
+            photos.append({"url": url.strip(), "caption": cap.strip() if sep else ""})
+        quotes = []
+        for line in _sb_lines(b.get("quotes")):
+            text, sep, attr = line.partition("|")
+            quotes.append({"text": text.strip(), "attribution": attr.strip() if sep else ""})
+        links = []
+        for line in _sb_lines(b.get("links")):
+            label, sep, url = line.partition("|")
+            if not sep:
+                label, url = "", label
+            links.append({"label": label.strip(), "url": url.strip()})
+        raw.append({
+            "slug": b.get("slug"),
+            "title": b.get("title"),
+            "date": b.get("date"),
+            "short": b.get("short"),
+            "description": b.get("description"),
+            "photos": photos,
+            "quotes": quotes,
+            "links": links,
+        })
+    return _clean_highlights(raw)
+
+
+def _highlights_to_bloks(highlights):
+    bloks = []
+    for h in (highlights or []):
+        bloks.append({
+            "_uid": uuid.uuid4().hex,
+            "component": "highlight",
+            "slug": h.get("slug") or "",
+            "title": h.get("title") or "",
+            "date": h.get("date") or "",
+            "short": h.get("short") or "",
+            "description": h.get("description") or "",
+            "photos": "\n".join(
+                (p.get("url") or "") + (" | " + p.get("caption") if p.get("caption") else "")
+                for p in (h.get("photos") or []) if p.get("url")),
+            "quotes": "\n".join(
+                (q.get("text") or "") + (" | " + q.get("attribution") if q.get("attribution") else "")
+                for q in (h.get("quotes") or []) if q.get("text")),
+            "links": "\n".join(
+                ((l.get("label") or l.get("url") or "") + " | " + (l.get("url") or ""))
+                for l in (h.get("links") or []) if l.get("url")),
+        })
+    return bloks
+
+
 def _sb_map_org(story):
     """Map a Storyblok `organisation` story onto the organization.json shape."""
     c = story.get("content") or {}
@@ -233,6 +356,7 @@ def _sb_map_org(story):
         "admin_tezos": _sb_lines(c.get("admin_tezos")),
         "admin_ethereum": [a.lower() for a in _sb_lines(c.get("admin_ethereum"))],
         "hidden_works": _sb_lines(c.get("hidden_works")),
+        "highlights": _sb_highlights_from_bloks(c.get("highlights")),
     }
 
 
@@ -251,6 +375,7 @@ def get_organization():
             org.setdefault("collection_renames", {})
             org.setdefault("hidden_collections", [])
             org.setdefault("hidden_works", [])
+            org.setdefault("highlights", [])
             org.setdefault("default_filter", {"platform": "all", "collection": "all", "sale": False, "sort": "newest"})
             return org
     org = _read_json(ORG_PATH, {}) or {}
@@ -258,6 +383,7 @@ def get_organization():
     org.setdefault("collection_renames", {})
     org.setdefault("hidden_collections", [])
     org.setdefault("hidden_works", [])
+    org.setdefault("highlights", [])
     org.setdefault("default_filter", {"platform": "all", "collection": "all", "sale": False, "sort": "newest"})
     org.setdefault("source", "local")
     return org
@@ -317,6 +443,7 @@ def get_catalog():
         "collection_renames": renames,
         "hidden_collections": sorted(hidden),
         "hidden_works": sorted(hidden_works),
+        "highlights": org.get("highlights") or [],
         "default_filter": org.get("default_filter") or {},
     }
     return {"meta": meta, "items": items}
@@ -1063,6 +1190,8 @@ def _storyblok_save_organization(payload):
     if "hidden_works" in payload and isinstance(payload["hidden_works"], list):
         all_uids = {it.get("uid") for it in (_read_json(CATALOG_PATH, {}).get("items") or []) if it.get("uid")}
         org["hidden_works"] = list(dict.fromkeys(w for w in payload["hidden_works"] if isinstance(w, str) and w in all_uids))
+    if "highlights" in payload:
+        org["highlights"] = _clean_highlights(payload.get("highlights"))
     if "collection_renames" in payload and isinstance(payload["collection_renames"], dict):
         org["collection_renames"] = {
             k: str(v).strip()[:80] for k, v in payload["collection_renames"].items()
@@ -1083,6 +1212,7 @@ def _storyblok_save_organization(payload):
     content["collection_renames"] = "\n".join("%s | %s" % (k, v) for k, v in (org.get("collection_renames") or {}).items())
     content["hidden_collections"] = "\n".join(org.get("hidden_collections") or [])
     content["hidden_works"] = "\n".join(org.get("hidden_works") or [])
+    content["highlights"] = _highlights_to_bloks(org.get("highlights") or [])
     df = org.get("default_filter") or {}
     content["default_platform"] = df.get("platform") or "all"
     content["default_collection"] = df.get("collection") or "all"
@@ -1193,6 +1323,73 @@ def save_about(payload, session=None):
     return True, get_about()
 
 
+def _storyblok_upload_asset(filename, content_type, raw_bytes):
+    """Upload bytes to the Storyblok asset library (sign -> S3 multipart POST)."""
+    status, data = _mapi_call("POST", "/assets", {"filename": filename})
+    if status not in (200, 201) or not isinstance(data, dict) or not data.get("fields") or not data.get("post_url"):
+        raise RuntimeError(_mapi_error(data, status))
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=os.path.splitext(filename)[1] or ".jpg") as tf:
+            tf.write(raw_bytes)
+            tmp_path = tf.name
+        cmd = ["curl", "-sSL", "-m", "60", "-X", "POST", "-o", "/dev/null", "-w", "%{http_code}"]
+        for k, v in (data.get("fields") or {}).items():
+            cmd += ["--form-string", "%s=%s" % (k, v)]
+        cmd += ["-F", "file=@%s;type=%s" % (tmp_path, content_type), data["post_url"]]
+        proc = subprocess.run(cmd, capture_output=True, timeout=90)
+        code = int(proc.stdout.decode().strip() or "0") if proc.returncode == 0 else 0
+        if code not in (200, 201, 204):
+            raise RuntimeError("Storyblok asset storage rejected the upload (%s)." % code)
+    finally:
+        if tmp_path:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+    pretty = str(data.get("pretty_url") or "")
+    if pretty.startswith("//"):
+        return "https:" + pretty
+    if pretty.startswith("http"):
+        return pretty
+    return "https://a.storyblok.com/" + pretty.lstrip("/")
+
+
+def _handle_asset_upload(payload, use_storyblok):
+    """Admin action: upload a base64 data-URL image for a highlight photo."""
+    m = re.match(r"^data:(image/(?:jpeg|jpg|png|webp));base64,(.+)$", str(payload.get("data_url") or ""), re.S)
+    if not m:
+        return False, "Unsupported image. Use a JPG, PNG or WebP photo."
+    mime = m.group(1).replace("image/jpg", "image/jpeg")
+    try:
+        raw = base64.b64decode(m.group(2), validate=False)
+    except Exception:
+        return False, "Could not decode the uploaded image."
+    if len(raw) > 3 * 1024 * 1024:
+        return False, "Image is too large — keep it under 3 MB after compression."
+    if not raw:
+        return False, "Empty image file."
+    ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[mime]
+    base = _hl_slug(re.sub(r"\.[A-Za-z0-9]+$", "", str(payload.get("filename") or "highlight")), "highlight")
+    name = "%s-%s.%s" % (base[:50], uuid.uuid4().hex[:8], ext)
+    if use_storyblok and _management_token():
+        try:
+            url = _storyblok_upload_asset(name, mime, raw)
+            return True, {"ok": True, "url": url, "filename": name}
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)[:300]
+    if IS_VERCEL:
+        return False, "Set STORYBLOK_PERSONAL_TOKEN to upload photos."
+    try:
+        hdir = os.path.join(DATA, "hl")
+        os.makedirs(hdir, exist_ok=True)
+        with open(os.path.join(hdir, name), "wb") as fh:
+            fh.write(raw)
+        return True, {"ok": True, "url": "/data/hl/" + name, "filename": name}
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)[:200]
+
+
 def _apply_work_visibility(action, uid):
     """Return (ok, updated hidden_works list | error message) for hide_work / unhide_work."""
     uid = str(uid or "").strip()
@@ -1222,6 +1419,8 @@ def save_organization(payload, session=None):
             return False, "Sign in with your admin wallet to edit content."
         if session.get("sub") not in get_admin_config().get("tezos", []):
             return False, "This wallet is no longer on the admin allowlist."
+        if payload.get("action") == "upload_asset":
+            return _handle_asset_upload(payload, True)
         if payload.get("action") in ("hide_work", "unhide_work"):
             ok, hid = _apply_work_visibility(payload.get("action"), payload.get("uid"))
             if not ok:
@@ -1233,6 +1432,8 @@ def save_organization(payload, session=None):
             return False, str(exc)[:300]
     if source == "readonly":
         return False, "This deployment is read-only. Set STORYBLOK_TOKEN to manage content in Storyblok."
+    if payload.get("action") == "upload_asset":
+        return _handle_asset_upload(payload, False)
     if payload.get("action") in ("hide_work", "unhide_work"):
         ok, hid = _apply_work_visibility(payload.get("action"), payload.get("uid"))
         if not ok:
@@ -1260,6 +1461,8 @@ def save_organization(payload, session=None):
     if "hidden_works" in payload and isinstance(payload["hidden_works"], list):
         all_uids = {it.get("uid") for it in (_read_json(CATALOG_PATH, {}).get("items") or []) if it.get("uid")}
         org["hidden_works"] = list(dict.fromkeys(w for w in payload["hidden_works"] if isinstance(w, str) and w in all_uids))
+    if "highlights" in payload:
+        org["highlights"] = _clean_highlights(payload.get("highlights"))
     if "collection_renames" in payload and isinstance(payload["collection_renames"], dict):
         org["collection_renames"] = {
             k: str(v).strip()[:80] for k, v in payload["collection_renames"].items()

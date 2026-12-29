@@ -15,7 +15,7 @@ def _body(handler):
         n = 0
     if n <= 0:
         return {}
-    if n > 2 * 1024 * 1024:
+    if n > 4 * 1024 * 1024:
         return None
     try:
         return json.loads(handler.rfile.read(n).decode("utf-8"))

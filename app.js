@@ -91,6 +91,8 @@
     introDone: false,
     introTimer: null,
     adminConfig: null,
+    highlights: [],
+    hlOpen: null,
   };
 
   // ------------------------------------------------------------- DOM handles
@@ -109,6 +111,8 @@
   const nextBtn = $('#arrow-next');
   const printDialog = $('#print-dialog');
   const toastEl = $('#toast');
+  const hlBlockEl = $('#hl-block');
+  const hlViewEl = $('#hl-view');
 
   // ------------------------------------------------------------- geometry/L
   const L = { W: 0, H: 0, geom: null };
@@ -1044,6 +1048,7 @@
     if (!S.meta) return;
     const p = new URLSearchParams(location.search);
     if (S.openUid) p.set('work', S.openUid); else p.delete('work');
+    if (S.hlOpen) p.set('highlight', S.hlOpen); else p.delete('highlight');
     for (const [k, v] of [['c', S.filter.collection], ['platform', S.filter.platform], ['q', S.filter.q], ['sort', S.filter.sort]]) {
       if (v && v !== 'all' && v !== 'newest') p.set(k, v); else p.delete(k);
     }
@@ -1416,6 +1421,7 @@
       loaderEl.style.display = 'none';
       snapAll();
       S.introDone = true;
+      hlScheduleIdle();
       return;
     }
     root.classList.add('intro');
@@ -1441,8 +1447,223 @@
     loaderCount.textContent = String(S.imgTotal);
     root.classList.remove('intro');
     loaderEl.classList.remove('on');
+    hlScheduleIdle();
     setTimeout(() => { loaderEl.style.display = 'none'; }, 700);
     try { sessionStorage.setItem('janis-intro', '1'); } catch (e) { /* ignore */ }
+  }
+
+  // --------------------------------------------------------------- highlights
+  // Floating bright block: appears after 30s of inactivity, stays ~20s unless
+  // hovered or clicked, rotates through highlights and slides between random
+  // spots on the grid. Clicking opens the highlight detail sheet.
+  const HL_IDLE_MS = 30000;
+  const HL_SHOW_MS = 20000;
+  const HL_SLIDE_MS = 4200;
+  let hlIdleTimer = null, hlHideTimer = null, hlSlideTimer = null, hlHideTO = null;
+  let hlVisible = false, hlHovered = false, hlRemain = 0, hlResumeAt = 0;
+  let hlCurrent = null, hlLastSlug = null;
+
+  function hlList() { return Array.isArray(S.highlights) ? S.highlights : []; }
+  function hlFind(slug) { return hlList().find((h) => h.slug === slug) || null; }
+  function hlCanShow() {
+    return hlList().length > 0 && S.introDone && !S.openUid && !S.aboutOpen && !S.panelOpen && !S.hlOpen
+      && !(printDialog && printDialog.open) && !document.hidden;
+  }
+  function hlClearIdle() { if (hlIdleTimer) { clearTimeout(hlIdleTimer); hlIdleTimer = null; } }
+  function hlScheduleIdle(ms) {
+    hlClearIdle();
+    if (hlVisible || !hlList().length) return;
+    hlIdleTimer = setTimeout(() => {
+      hlIdleTimer = null;
+      if (hlCanShow()) showHighlight();
+      else hlScheduleIdle(4000);
+    }, typeof ms === 'number' ? ms : HL_IDLE_MS);
+  }
+  function hlNoteActivity() {
+    if (hlVisible) return;
+    hlScheduleIdle();
+  }
+  function hlPickNext() {
+    const list = hlList();
+    if (!list.length) return null;
+    if (list.length === 1) return list[0];
+    let h = null;
+    for (let i = 0; i < 8; i++) {
+      h = list[Math.floor(Math.random() * list.length)];
+      if (h.slug !== hlLastSlug) break;
+    }
+    return h;
+  }
+  function hlFindSpot() {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const rects = [];
+    for (const c of cells) {
+      if (!c || !c.inSet || !c.el || !c.item) continue;
+      const r = c.el.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) continue;
+      if (r.bottom < 50 || r.top > vh - 30 || r.right < 20 || r.left > vw - 20) continue;
+      const st = window.getComputedStyle(c.el);
+      if (st.visibility === 'hidden' || st.opacity === '0') continue;
+      rects.push(r);
+    }
+    if (!rects.length) {
+      const w0 = Math.min(vw - 24, 260), h0 = Math.min(vh - 130, 190);
+      return {
+        x: Math.round(Math.max(10, Math.min(vw - w0 - 10, (vw - w0) / 2 + (Math.random() - 0.5) * 120))),
+        y: Math.round(62 + Math.random() * Math.max(8, vh - h0 - 90)),
+        w: w0, h: h0,
+      };
+    }
+    const r = rects[Math.floor(Math.random() * rects.length)];
+    const mobile = isMobile();
+    const spanW = mobile ? 2 : 4, spanH = mobile ? 2 : 3;
+    let w = Math.round(r.width * spanW), h = Math.round(r.height * spanH);
+    w = clamp(w, 220, Math.min(vw - 24, 420));
+    h = clamp(h, mobile ? 170 : 150, Math.min(vh - 110, 300));
+    let x = Math.round(r.left), y = Math.round(r.top);
+    x = clamp(x, 10, Math.max(10, vw - w - 10));
+    y = clamp(y, 58, Math.max(58, vh - h - 10));
+    return { x, y, w, h };
+  }
+  function hlPaint(h) {
+    if (!hlBlockEl || !h) return;
+    const kick = h.date ? (h.date + ' · Highlight') : 'Highlight';
+    hlBlockEl.innerHTML =
+      '<div class="hlb-top"><span>' + esc(kick) + '</span><span aria-hidden="true">★</span></div>' +
+      '<div class="hlb-body"><div class="hlb-title">' + esc(h.title || 'Highlight') + '</div>' +
+        (h.short ? '<div class="hlb-short">' + esc(h.short) + '</div>' : '') +
+      '</div>' +
+      '<div class="hlb-foot"><span>View</span><span class="hlb-arrow" aria-hidden="true">→</span></div>';
+  }
+  function showHighlight() {
+    if (!hlCanShow() || !hlBlockEl) return;
+    const h = hlPickNext();
+    const pos = hlFindSpot();
+    if (!h || !pos) { hlScheduleIdle(5000); return; }
+    hlCurrent = h; hlLastSlug = h.slug;
+    hlPaint(h);
+    hlBlockEl.hidden = false;
+    hlBlockEl.style.width = pos.w + 'px';
+    hlBlockEl.style.height = pos.h + 'px';
+    hlVisible = true; hlHovered = false;
+    hlBlockEl.style.transition = 'none';
+    hlBlockEl.style.transform = reducedMotion
+      ? 'translate(' + pos.x + 'px,' + pos.y + 'px)'
+      : 'translate(' + (pos.x + 42) + 'px,' + (pos.y + 16) + 'px) scale(.94)';
+    void hlBlockEl.offsetWidth; // reflow so the slide-in animates
+    hlBlockEl.style.transition = '';
+    hlBlockEl.style.transform = 'translate(' + pos.x + 'px,' + pos.y + 'px)';
+    hlBlockEl.classList.add('on');
+    hlRemain = HL_SHOW_MS;
+    hlResumeAt = Date.now();
+    hlArmHide();
+    hlArmSlide();
+  }
+  function hlPauseTimers() {
+    if (!hlVisible) return;
+    if (hlHideTimer) {
+      clearTimeout(hlHideTimer); hlHideTimer = null;
+      hlRemain = Math.max(0, hlRemain - (Date.now() - hlResumeAt));
+    }
+    if (hlSlideTimer) { clearTimeout(hlSlideTimer); hlSlideTimer = null; }
+  }
+  function hlResumeTimers() {
+    if (!hlVisible) return;
+    hlResumeAt = Date.now();
+    hlArmHide();
+    hlArmSlide();
+  }
+  function hlArmHide() {
+    if (hlHideTimer) clearTimeout(hlHideTimer);
+    hlResumeAt = Date.now();
+    hlHideTimer = setTimeout(() => { hlHideTimer = null; hideHighlight(); }, Math.max(250, hlRemain));
+  }
+  function hlArmSlide() {
+    if (hlSlideTimer) clearTimeout(hlSlideTimer);
+    if (reducedMotion) return;
+    hlSlideTimer = setTimeout(() => {
+      hlSlideTimer = null;
+      if (!hlVisible || hlHovered) return;
+      const pos = hlFindSpot();
+      if (pos && hlBlockEl) {
+        const r = hlBlockEl.getBoundingClientRect();
+        const curX = Math.round(r.left), curY = Math.round(r.top);
+        let nx = pos.x, ny = pos.y;
+        if (Math.abs(nx - curX) < 60 && Math.abs(ny - curY) < 60) {
+          nx = clamp(nx + (nx > window.innerWidth / 2 ? -160 : 160), 10, Math.max(10, window.innerWidth - pos.w - 10));
+        }
+        hlBlockEl.style.width = pos.w + 'px';
+        hlBlockEl.style.height = pos.h + 'px';
+        hlBlockEl.style.transform = 'translate(' + nx + 'px,' + ny + 'px)';
+      }
+      hlArmSlide();
+    }, HL_SLIDE_MS);
+  }
+  function hideHighlight(instant) {
+    if (!hlBlockEl) return;
+    const wasVisible = hlVisible;
+    hlVisible = false; hlHovered = false;
+    if (hlHideTimer) { clearTimeout(hlHideTimer); hlHideTimer = null; }
+    if (hlSlideTimer) { clearTimeout(hlSlideTimer); hlSlideTimer = null; }
+    hlBlockEl.classList.remove('on');
+    if (instant) {
+      hlBlockEl.hidden = true;
+    } else {
+      clearTimeout(hlHideTO);
+      hlHideTO = setTimeout(() => { if (!hlVisible) hlBlockEl.hidden = true; }, 550);
+    }
+    hlCurrent = null;
+    if (wasVisible || instant) hlScheduleIdle();
+  }
+  function highlightHtml(h) {
+    const photos = (h.photos || []).map((p) =>
+      '<figure class="hl-photo"><a href="' + esc(p.url) + '" target="_blank" rel="noopener">' +
+        '<img src="' + esc(p.url) + '" alt="' + esc(p.caption || h.title || 'Highlight photo') + '" loading="lazy">' +
+      '</a>' + (p.caption ? '<figcaption>' + esc(p.caption) + '</figcaption>' : '') + '</figure>').join('');
+    const quotes = (h.quotes || []).map((qt) =>
+      '<blockquote class="hl-quote"><p>' + esc(qt.text) + '</p>' +
+      (qt.attribution ? '<cite>' + esc(qt.attribution) + '</cite>' : '') + '</blockquote>').join('');
+    const links = (h.links || []).map((l) =>
+      '<a class="hl-link" href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.label || l.url) + ' ↗</a>').join('');
+    return '<div class="hl-sheet" role="dialog" aria-modal="true" aria-label="' + esc(h.title || 'Highlight') + '">' +
+      '<div class="hl-hero">' +
+        '<button class="hl-close" id="hl-close" type="button" aria-label="Close highlight">×</button>' +
+        '<div class="hl-kicker">Highlight' + (h.date ? ' · ' + esc(h.date) : '') + '</div>' +
+        '<h2 class="hl-title">' + esc(h.title || '') + '</h2>' +
+        (h.short ? '<p class="hl-short">' + esc(h.short) + '</p>' : '') +
+      '</div>' +
+      '<div class="hl-body">' +
+        (h.description ? '<div class="hl-desc">' + esc(h.description) + '</div>' : '') +
+        (links ? '<div class="hl-links">' + links + '</div>' : '') +
+        (photos ? '<div class="hl-photos-wrap"><h3 class="hl-photos-head">Photos</h3><div class="hl-photos">' + photos + '</div></div>' : '') +
+        (quotes ? '<div class="hl-quotes"><h3>Selected words</h3>' + quotes + '</div>' : '') +
+      '</div>' +
+    '</div>';
+  }
+  function openHighlight(slug, opts) {
+    const h = hlFind(slug);
+    if (!h || !hlViewEl) return;
+    hideHighlight(true);
+    hlClearIdle();
+    if (S.panelOpen) closePanel();
+    if (S.openUid || S.aboutOpen) closeOpen();
+    S.hlOpen = slug;
+    hlViewEl.innerHTML = highlightHtml(h);
+    hlViewEl.classList.add('show');
+    hlViewEl.setAttribute('aria-hidden', 'false');
+    if (isMobile()) document.body.classList.add('modal-open');
+    const c = $('#hl-close'); if (c) c.focus({ preventScroll: true });
+    syncHash();
+  }
+  function closeHighlight(opts) {
+    if (!S.hlOpen || !hlViewEl) return;
+    S.hlOpen = null;
+    hlViewEl.classList.remove('show');
+    hlViewEl.setAttribute('aria-hidden', 'true');
+    if (isMobile() && !S.openUid && !S.aboutOpen) document.body.classList.remove('modal-open');
+    if (!(opts && opts.keepUrl)) syncHash();
+    if (!(opts && opts.silent)) hlScheduleIdle();
+    setTimeout(() => { if (!S.hlOpen) hlViewEl.innerHTML = ''; }, 520);
   }
 
   // ------------------------------------------------------------------- events
@@ -1507,6 +1728,41 @@
     prevBtn.addEventListener('click', (e) => { e.stopPropagation(); step(-1); });
     nextBtn.addEventListener('click', (e) => { e.stopPropagation(); step(1); });
 
+    // floating highlight block + detail sheet
+    if (hlBlockEl) {
+      hlBlockEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (hlCurrent) openHighlight(hlCurrent.slug);
+      });
+      hlBlockEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          if (hlCurrent) openHighlight(hlCurrent.slug);
+        }
+      });
+      hlBlockEl.addEventListener('mouseenter', () => {
+        if (!hlVisible) return;
+        hlHovered = true;
+        hlPauseTimers();
+      });
+      hlBlockEl.addEventListener('mouseleave', () => {
+        if (!hlVisible) return;
+        hlHovered = false;
+        hlResumeTimers();
+      });
+    }
+    if (hlViewEl) {
+      hlViewEl.addEventListener('click', (e) => {
+        if (e.target === hlViewEl || (e.target.closest && e.target.closest('#hl-close'))) closeHighlight();
+      });
+    }
+    ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart', 'scroll'].forEach((ev) => {
+      window.addEventListener(ev, hlNoteActivity, { passive: true });
+    });
+    setInterval(() => {
+      if (hlVisible && !hlCanShow()) hideHighlight(true);
+    }, 800);
+
     // swipe left/right on the mobile detail to move between works
     let tX = 0, tY = 0, tT = 0;
     detailEl.addEventListener('touchstart', (e) => {
@@ -1534,6 +1790,7 @@
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
       if (printDialog.open) return;
       if (e.key === 'Escape') {
+        if (S.hlOpen) { closeHighlight(); return; }
         if (S.panelOpen) { closePanel(); return; }
         if (!walletMenu.hidden) { closeWalletMenu(); return; }
         if (S.openUid || S.aboutOpen) { closeOpen(); return; }
@@ -1579,6 +1836,7 @@
       }
     }
     S.meta = cat.meta || {};
+    S.highlights = (S.meta.organization && Array.isArray(S.meta.organization.highlights)) ? S.meta.organization.highlights : [];
     S.items = Array.isArray(cat.items) ? cat.items : [];
     S.byUid = new Map(S.items.map((it) => [it.uid, it]));
     try { S.about = await fetchJSON('/api/about'); } catch (e) { S.about = null; }
@@ -1627,7 +1885,12 @@
     if (deepWork && S.byUid.has(deepWork)) {
       setTimeout(() => openWork(deepWork), 60);
     }
-    window.__janis = { S, layout, cells, cellByUid, applyFilter, openWork, openAbout, closeOpen, selectWork, updateAdminButton, startMediaForOpen };
+    const deepHl = urlp.get('highlight');
+    if (deepHl && hlFind(deepHl) && !(deepWork && S.byUid.has(deepWork))) {
+      setTimeout(() => openHighlight(deepHl, { silent: true }), 90);
+    }
+    window.__janis = { S, layout, cells, cellByUid, applyFilter, openWork, openAbout, closeOpen, selectWork, updateAdminButton, startMediaForOpen,
+      hl: { show: showHighlight, hide: hideHighlight, open: openHighlight, close: closeHighlight, isVisible: () => hlVisible } };
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

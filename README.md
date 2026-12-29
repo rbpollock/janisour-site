@@ -204,6 +204,24 @@ it through the Storyblok Content API.
 - **Print orders story:** `print-orders` (content type `print_orders`,
   `orders_json` textarea holding the order array). Created automatically on
   the first order (or by `scripts/storyblok_setup.py`); leave it unpublished.
+- **Highlights / awards / accomplishments** live in the `organisation`
+  story as `highlights` — an ordered list of `highlight` bloks with `slug`,
+  `title`, `date`, `short`, `description`, `photos` (`url | caption` per
+  line), `quotes` (`quote | attribution` per line) and `links`
+  (`label | url` per line). The normalised list is exposed to the site as
+  `meta.organization.highlights`. Managed in `/admin` → **Highlights** (add,
+  edit, reorder, remove, upload or paste photos; saving writes the bloks to
+  Storyblok). Photo upload goes through `POST /api/organization` with
+  `{"action":"upload_asset","filename":"…","data_url":"data:image/…;base64,…"}`
+  (admin session; server compresses client-side to ≤1800 px JPEG, signs a
+  Storyblok asset upload and returns `{url}`).
+- **Highlights on the site:** `/highlights` is a top-level page (linked from
+  the gallery nav) listing every highlight; clicking a card opens the
+  highlight detail sheet (`?highlight=<slug>` deep links work on both pages).
+  On the gallery wall a bright `#e8ff3a` block spanning several grid cells
+  appears after ~30 s of inactivity, stays ~20 s (paused while hovered, kept
+  on click), rotates randomly through the highlights and slides between
+  random grid spots every ~4 s. Clicking it opens the same detail sheet.
 - The artwork catalogue itself is not in Storyblok — `data/catalog.json` is
   generated from objkt.com + transient.xyz by `scripts/catalog.py`.
 
@@ -215,7 +233,7 @@ cd /home/service/janisour-site
 STORYBLOK_PERSONAL_TOKEN=sbp_… python3 scripts/storyblok_setup.py
 ```
 
-The script creates the `social_link`, `about` and `organisation` content types,
+The script creates the `social_link`, `about`, `organisation`, `highlight` and `print_orders` content types,
 seeds and publishes both stories from `data/about.json` / `data/organization.json`,
 finds the space's public token, and writes `.env.local` with `STORYBLOK_TOKEN`
 + `STORYBLOK_SPACE_ID`. Re-running is idempotent; `--reset` reseeds existing

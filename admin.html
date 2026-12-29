@@ -89,6 +89,26 @@
     .adm-kpi b { font-weight: 400; font-size: 22px; letter-spacing: 0; }
     pre.adm-log { background: #111; color: #d8d8d8; padding: 12px; font: 11px/1.5 "SFMono-Regular", Consolas, monospace; overflow: auto; max-height: 260px; white-space: pre-wrap; }
     .adm-tag { display: inline-block; padding: 2px 7px; border: 1px solid rgba(17, 17, 17, 0.3); font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; }
+    .hl-adm-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid rgba(17, 17, 17, 0.08); }
+    .hl-adm-row.on { background: #f6f6ef; }
+    .hl-adm-info { min-width: 0; }
+    .hl-adm-info b { font-weight: 500; font-size: 13px; display: block; overflow-wrap: anywhere; }
+    .hl-adm-btns { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+    .hl-adm-btns .adm-btn { padding: 6px 10px; font-size: 9px; }
+    .hl-adm-form { border-color: #111; }
+    .hl-adm-photo { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px; margin-bottom: 10px; align-items: start; }
+    .hl-adm-photo-thumb { width: 72px; height: 54px; object-fit: cover; background: #e6e6e2; display: flex; align-items: center; justify-content: center; font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; opacity: 0.6; }
+    .hl-adm-photo-fields { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+    .hl-adm-photo-fields input { font: 12px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #111; background: #fff; border: 1px solid rgba(17, 17, 17, 0.24); padding: 7px 8px; width: 100%; outline: none; }
+    .hl-adm-photo-fields input:focus { border-color: #111; }
+    .hl-adm-photo-fields .adm-row { margin-bottom: 0; }
+    .hl-adm-upload { padding: 6px 10px !important; font-size: 9px !important; cursor: pointer; white-space: nowrap; }
+    .hl-adm-quote, .hl-adm-link { display: flex; gap: 8px; margin-bottom: 8px; align-items: flex-start; }
+    .hl-adm-quote textarea { flex: 1 1 60%; min-height: 54px; font: 12px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; border: 1px solid rgba(17, 17, 17, 0.24); padding: 7px 8px; resize: vertical; }
+    .hl-adm-quote input, .hl-adm-link input { flex: 1 1 40%; font: 12px/1.4 "Helvetica Neue", Helvetica, Arial, sans-serif; border: 1px solid rgba(17, 17, 17, 0.24); padding: 7px 8px; outline: none; }
+    .hl-adm-quote textarea:focus, .hl-adm-quote input:focus, .hl-adm-link input:focus { border-color: #111; }
+    .hl-adm-form .adm-field + .adm-field { margin-top: 14px; }
+    @media (max-width: 640px) { .hl-adm-row { flex-wrap: wrap; } .hl-adm-photo { grid-template-columns: 1fr; } }
     [hidden] { display: none !important; }
     @media (max-width: 640px) { .adm-grid { grid-template-columns: 1fr; } .adm-kpis { grid-template-columns: 1fr 1fr; } .adm-thumb { width: 26px; height: 26px; } .adm-table th:nth-child(2), .adm-table td:nth-child(2) { display: none; } }
   </style>
@@ -100,6 +120,7 @@
       <nav class="adm-tabs" id="tabs">
         <button class="adm-tab on" data-tab="about">About</button>
         <button class="adm-tab" data-tab="organisation">Organisation</button>
+        <button class="adm-tab" data-tab="highlights">Highlights</button>
         <button class="adm-tab" data-tab="print">Print</button>
         <button class="adm-tab" data-tab="catalogue">Catalogue</button>
       </nav>
@@ -196,6 +217,27 @@
         <div class="adm-savebar">
           <button class="adm-btn" id="org-save">Save organisation</button>
           <span class="adm-status" id="org-status"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- HIGHLIGHTS -->
+    <section id="tab-highlights" hidden>
+      <h2 class="adm-h">Highlights</h2>
+      <div id="hl-locked" class="adm-locked" hidden></div>
+      <div id="hl-editor">
+        <div class="adm-card">
+          <h3>Awards, highlights &amp; accomplishments</h3>
+          <p class="adm-note" style="margin:0 0 10px">Listed on the <a class="adm-link" href="/highlights" target="_blank" rel="noopener">/highlights</a> page and shown as the bright floating block on the gallery wall. Order = display order.</p>
+          <div id="hl-list"></div>
+          <div class="adm-actions">
+            <button type="button" class="adm-btn alt" id="hl-add">Add highlight</button>
+          </div>
+        </div>
+        <div id="hl-form-wrap"></div>
+        <div class="adm-savebar">
+          <button type="button" class="adm-btn" id="hl-save">Save highlights</button>
+          <span class="adm-status" id="hl-status"></span>
         </div>
       </div>
     </section>

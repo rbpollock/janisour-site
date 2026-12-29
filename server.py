@@ -58,6 +58,8 @@ CLEAN_URLS = {
     "/": "page.html",
     "/admin": "admin.html",
     "/admin/": "admin.html",
+    "/highlights": "highlights.html",
+    "/highlights/": "highlights.html",
 }
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -115,7 +117,7 @@ class Handler(BaseHTTPRequestHandler):
             length = 0
         if length <= 0:
             return {}
-        if length > 2 * 1024 * 1024:
+        if length > 4 * 1024 * 1024:
             return None
         raw = self.rfile.read(length)
         try:

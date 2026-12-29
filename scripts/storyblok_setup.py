@@ -111,6 +111,19 @@ ORG_SCHEMA = {
     "admin_tezos": {"type": "textarea", "pos": 7, "display_name": "Admin wallets — Tezos (one tz… per line)"},
     "admin_ethereum": {"type": "textarea", "pos": 8, "display_name": "Admin wallets — Ethereum (one 0x… per line)"},
     "hidden_works": {"type": "textarea", "pos": 9, "display_name": "Hidden works (one uid per line — managed by the site)"},
+    "highlights": {"type": "bloks", "pos": 10, "display_name": "Highlights / awards / accomplishments",
+                   "restrict_components": True, "component_whitelist": ["highlight"]},
+}
+
+HIGHLIGHT_SCHEMA = {
+    "slug": {"type": "text", "pos": 0, "display_name": "Slug (set by the site from the title)"},
+    "title": {"type": "text", "pos": 1, "display_name": "Title"},
+    "date": {"type": "text", "pos": 2, "display_name": "Date (e.g. 2024, November 2026)"},
+    "short": {"type": "textarea", "pos": 3, "display_name": "Short version (shown on the floating grid block)"},
+    "description": {"type": "textarea", "pos": 4, "display_name": "Description"},
+    "photos": {"type": "textarea", "pos": 5, "display_name": "Photos (one per line: url | caption)"},
+    "quotes": {"type": "textarea", "pos": 6, "display_name": "Testimonials / quotes (one per line: quote | attribution)"},
+    "links": {"type": "textarea", "pos": 7, "display_name": "Links (one per line: label | https://…)"},
 }
 
 PRINT_ORDERS_SCHEMA = {
@@ -125,6 +138,7 @@ LINK_SCHEMA = {
 COMPONENTS = [
     {"name": "social_link", "display_name": "Social link", "is_root": False, "is_nestable": True, "schema": LINK_SCHEMA},
     {"name": "about", "display_name": "About", "is_root": True, "is_nestable": False, "schema": ABOUT_SCHEMA},
+    {"name": "highlight", "display_name": "Highlight", "is_root": False, "is_nestable": True, "schema": HIGHLIGHT_SCHEMA},
     {"name": "organisation", "display_name": "Organisation", "is_root": True, "is_nestable": False, "schema": ORG_SCHEMA},
     {"name": "print_orders", "display_name": "Print orders", "is_root": True, "is_nestable": False, "schema": PRINT_ORDERS_SCHEMA},
 ]
@@ -173,6 +187,7 @@ def seed_org_content():
         "admin_tezos": "\n".join(admins.get("tezos") or []),
         "admin_ethereum": "\n".join(admins.get("ethereum") or []),
         "hidden_works": "\n".join(org.get("hidden_works") or []),
+        "highlights": [],
     }
 
 

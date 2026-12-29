@@ -21,7 +21,7 @@
   }
 
   // ------------------------------------------------------------------ tabs
-  const TABS = ['about', 'organisation', 'print', 'catalogue'];
+  const TABS = ['about', 'organisation', 'highlights', 'print', 'catalogue'];
   let adminCfg = null;
   let currentTab = 'about';
   const shortAddr = (a) => (a && a.length > 12 ? a.slice(0, 6) + '…' + a.slice(-4) : a || '');
@@ -72,6 +72,7 @@
     await loadAdminConfig();
     try { await loadAbout(); } catch (e) { /* ignore */ }
     try { await loadOrganisation(); } catch (e) { /* ignore */ }
+    try { await loadHighlights(); } catch (e) { /* ignore */ }
     applyVisibility();
   }
 
@@ -178,6 +179,7 @@
     if (name === 'print') loadPrint();
     if (name === 'catalogue') loadCatalogue();
     if (name === 'organisation') loadOrganisation();
+    if (name === 'highlights') loadHighlights();
   }
 
   async function loadAdminConfig() {
@@ -614,6 +616,281 @@
       setStatus(status, String(err.message || err), 'err');
     }
   });
+
+  // -------------------------------------------------------------- highlights
+  let hlState = { list: [], edit: null };
+
+  function hlEmpty() {
+    return { slug: '', title: '', date: '', short: '', description: '', photos: [], quotes: [], links: [] };
+  }
+
+  function toggleHighlightsLock() {
+    const c = adminCfg || {};
+    const editable = canEdit();
+    const locked = $('#hl-locked');
+    const editor = $('#hl-editor');
+    if (editor) editor.hidden = !editable;
+    if (locked) {
+      locked.hidden = editable;
+      if (!editable) {
+        locked.innerHTML = c.backend === 'storyblok'
+          ? (c.editing ? 'Sign in above to edit highlights.' : 'Highlights are managed in Storyblok.') +
+            (c.storyblok_editor ? ' <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '')
+          : 'This deployment is read-only — set STORYBLOK_TOKEN to manage content in Storyblok.';
+      }
+    }
+    return editable;
+  }
+
+  async function loadHighlights() {
+    if (!toggleHighlightsLock()) return;
+    try {
+      const data = await api('/api/organization');
+      const org = data.organization || {};
+      hlState.list = JSON.parse(JSON.stringify(org.highlights || []));
+      if (hlState.edit != null && hlState.edit >= hlState.list.length) hlState.edit = null;
+      renderHlList();
+      renderHlForm();
+    } catch (err) {
+      setStatus($('#hl-status'), String((err && err.message) || err), 'err');
+    }
+  }
+
+  function renderHlList() {
+    const el = $('#hl-list');
+    if (!el) return;
+    if (!hlState.list.length) {
+      el.innerHTML = '<p class="adm-note" style="margin:0">No highlights yet. Add awards, selections or milestones to feature them on the site.</p>';
+      return;
+    }
+    el.innerHTML = hlState.list.map((h, i) =>
+      '<div class="hl-adm-row' + (hlState.edit === i ? ' on' : '') + '">' +
+        '<div class="hl-adm-info"><b>' + esc(h.title || '(untitled)') + '</b>' +
+          '<div class="adm-slug" style="padding:0">' + esc(h.slug || 'slug from title') + (h.date ? ' · ' + esc(h.date) : '') + '</div></div>' +
+        '<div class="hl-adm-btns">' +
+          '<button type="button" class="adm-order-btn" data-hl-up="' + i + '"' + (i === 0 ? ' disabled' : '') + ' aria-label="Move up">↑</button>' +
+          '<button type="button" class="adm-order-btn" data-hl-down="' + i + '"' + (i === hlState.list.length - 1 ? ' disabled' : '') + ' aria-label="Move down">↓</button>' +
+          '<button type="button" class="adm-btn alt" data-hl-edit="' + i + '">Edit</button>' +
+          '<button type="button" class="adm-x" data-hl-del="' + i + '" aria-label="Remove highlight">×</button>' +
+        '</div>' +
+      '</div>').join('');
+  }
+
+  function renderHlForm() {
+    const wrap = $('#hl-form-wrap');
+    if (!wrap) return;
+    if (hlState.edit == null || !hlState.list[hlState.edit]) { wrap.innerHTML = ''; return; }
+    const i = hlState.edit;
+    const h = hlState.list[i];
+    h.photos = h.photos || [];
+    h.quotes = h.quotes || [];
+    h.links = h.links || [];
+    const photos = h.photos.map((p, pi) =>
+      '<div class="hl-adm-photo" data-pi="' + pi + '">' +
+        (p.url ? '<img class="hl-adm-photo-thumb" src="' + esc(p.url) + '" alt="">' : '<div class="hl-adm-photo-thumb">No photo</div>') +
+        '<div class="hl-adm-photo-fields">' +
+          '<div class="adm-row">' +
+            '<input type="url" class="url" data-pf="url" data-pi="' + pi + '" value="' + esc(p.url || '') + '" placeholder="Paste an image URL or upload →" spellcheck="false">' +
+            '<label class="adm-btn alt hl-adm-upload">Upload<input type="file" accept="image/jpeg,image/png,image/webp" data-hl-upload="' + pi + '" hidden></label>' +
+            '<button type="button" class="adm-x" data-hl-pdel="' + pi + '" aria-label="Remove photo">×</button>' +
+          '</div>' +
+          '<input type="text" data-pf="caption" data-pi="' + pi + '" value="' + esc(p.caption || '') + '" placeholder="Caption (optional)">' +
+        '</div>' +
+      '</div>').join('');
+    const quotes = h.quotes.map((qt, qi) =>
+      '<div class="hl-adm-quote" data-qi="' + qi + '">' +
+        '<textarea data-qf="text" data-qi="' + qi + '" placeholder="Quote / testimonial / selected comment">' + esc(qt.text || '') + '</textarea>' +
+        '<input type="text" data-qf="attribution" data-qi="' + qi + '" value="' + esc(qt.attribution || '') + '" placeholder="Attribution (optional)">' +
+        '<button type="button" class="adm-x" data-hl-qdel="' + qi + '" aria-label="Remove quote">×</button>' +
+      '</div>').join('');
+    const links = h.links.map((l, li) =>
+      '<div class="hl-adm-link" data-li="' + li + '">' +
+        '<input type="text" data-lf="label" data-li="' + li + '" value="' + esc(l.label || '') + '" placeholder="Label (e.g. View artwork)">' +
+        '<input type="url" data-lf="url" data-li="' + li + '" value="' + esc(l.url || '') + '" placeholder="https://…" spellcheck="false">' +
+        '<button type="button" class="adm-x" data-hl-ldel="' + li + '" aria-label="Remove link">×</button>' +
+      '</div>').join('');
+    wrap.innerHTML =
+      '<div class="adm-card hl-adm-form">' +
+        '<h3>Editing: ' + esc(h.title || '(untitled highlight)') + '</h3>' +
+        '<div class="adm-grid">' +
+          '<div class="adm-field wide"><label for="hlf-title">Title</label><input id="hlf-title" type="text" value="' + esc(h.title || '') + '" placeholder="e.g. NFT NYC — Selected Artist"></div>' +
+          '<div class="adm-field"><label for="hlf-date">Date</label><input id="hlf-date" type="text" value="' + esc(h.date || '') + '" placeholder="2024 / November 2026"></div>' +
+          '<div class="adm-field"><label for="hlf-slug">Slug (optional — from title)</label><input id="hlf-slug" type="text" value="' + esc(h.slug || '') + '" placeholder="auto" spellcheck="false"></div>' +
+          '<div class="adm-field wide"><label for="hlf-short">Short version (bright floating block on the wall)</label><textarea id="hlf-short" style="min-height:64px" placeholder="One or two lines — e.g. Selected artist for the 2024 edition.">' + esc(h.short || '') + '</textarea></div>' +
+          '<div class="adm-field wide"><label for="hlf-desc">Description</label><textarea id="hlf-desc" style="min-height:130px" placeholder="Full story. Blank line between paragraphs.">' + esc(h.description || '') + '</textarea></div>' +
+        '</div>' +
+        '<div class="adm-field" style="margin-top:16px"><label>Photos</label><div id="hlf-photos">' + (photos || '<p class="adm-note" style="margin:0 0 8px">No photos yet.</p>') + '</div>' +
+          '<div><button type="button" class="adm-btn alt" id="hlf-add-photo">Add photo</button></div></div>' +
+        '<div class="adm-field" style="margin-top:16px"><label>Testimonials / quotes / selected comments</label><div id="hlf-quotes">' + (quotes || '<p class="adm-note" style="margin:0 0 8px">No quotes yet.</p>') + '</div>' +
+          '<div><button type="button" class="adm-btn alt" id="hlf-add-quote">Add quote</button></div></div>' +
+        '<div class="adm-field" style="margin-top:16px"><label>Links</label><div id="hlf-links">' + (links || '<p class="adm-note" style="margin:0 0 8px">No links yet.</p>') + '</div>' +
+          '<div><button type="button" class="adm-btn alt" id="hlf-add-link">Add link</button></div></div>' +
+        '<div class="adm-actions"><button type="button" class="adm-btn alt" id="hlf-done">Done editing</button></div>' +
+      '</div>';
+  }
+
+  function hlCompress(file) {
+    return new Promise((resolve, reject) => {
+      if (!/^image\/(jpeg|png|webp)$/.test(file.type || '')) { reject(new Error('Use a JPG, PNG or WebP image.')); return; }
+      const fr = new FileReader();
+      fr.onerror = () => reject(new Error('Could not read the file.'));
+      fr.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('Unsupported image file.'));
+        img.onload = () => {
+          const maxDim = 1800;
+          const sc = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const w = Math.max(1, Math.round(img.width * sc));
+          const h = Math.max(1, Math.round(img.height * sc));
+          const cv = document.createElement('canvas');
+          cv.width = w; cv.height = h;
+          const ctx = cv.getContext('2d');
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          let q = 0.84;
+          let out = cv.toDataURL('image/jpeg', q);
+          while (out.length > 3.4 * 1024 * 1024 && q > 0.42) { q -= 0.09; out = cv.toDataURL('image/jpeg', q); }
+          if (out.length > 3.4 * 1024 * 1024) reject(new Error('Image is too large even after compression.'));
+          else resolve(out);
+        };
+        img.src = fr.result;
+      };
+      fr.readAsDataURL(file);
+    });
+  }
+
+  async function hlUpload(file, pi) {
+    const h = hlState.list[hlState.edit];
+    if (!h || !h.photos[pi]) return;
+    const st = $('#hl-status');
+    setStatus(st, 'Uploading photo…');
+    try {
+      const dataUrl = await hlCompress(file);
+      const res = await postJSON('/api/organization', {
+        action: 'upload_asset',
+        filename: file.name || ('highlight-' + (h.slug || 'photo')),
+        data_url: dataUrl,
+      });
+      if (!res.url) throw new Error('Upload returned no image URL.');
+      h.photos[pi].url = res.url;
+      renderHlForm();
+      setStatus(st, 'Photo uploaded ✓ — press Save highlights to publish', 'ok');
+    } catch (err) {
+      setStatus(st, String((err && err.message) || err), 'err');
+    }
+  }
+
+  function hlMove(i, dir) {
+    const j = i + dir;
+    if (j < 0 || j >= hlState.list.length) return;
+    const tmp = hlState.list[i];
+    hlState.list[i] = hlState.list[j];
+    hlState.list[j] = tmp;
+    if (hlState.edit === i) hlState.edit = j;
+    else if (hlState.edit === j) hlState.edit = i;
+    renderHlList();
+    renderHlForm();
+  }
+
+  async function saveHighlights() {
+    const btn = $('#hl-save');
+    const st = $('#hl-status');
+    for (let i = 0; i < hlState.list.length; i++) {
+      if (!String(hlState.list[i].title || '').trim()) {
+        hlState.edit = i;
+        renderHlList();
+        renderHlForm();
+        setStatus(st, 'Every highlight needs a title (row ' + (i + 1) + ').', 'err');
+        return;
+      }
+    }
+    if (btn) btn.disabled = true;
+    setStatus(st, 'Saving…');
+    try {
+      const res = await postJSON('/api/organization', { highlights: hlState.list });
+      hlState.list = JSON.parse(JSON.stringify(res.highlights || []));
+      renderHlList();
+      renderHlForm();
+      const n = hlState.list.length;
+      setStatus(st, 'Saved ✓ ' + (n === 1 ? '1 highlight' : n + ' highlights') + ' — live on the Highlights page and wall', 'ok');
+    } catch (err) {
+      setStatus(st, String((err && err.message) || err), 'err');
+    }
+    if (btn) btn.disabled = false;
+  }
+
+  function bindHighlightsAdmin() {
+    const listEl = $('#hl-list');
+    if (listEl) listEl.addEventListener('click', (e) => {
+      const t = e.target.closest && e.target.closest('button');
+      if (!t) return;
+      if (t.dataset.hlEdit != null) { hlState.edit = Number(t.dataset.hlEdit); renderHlList(); renderHlForm(); }
+      else if (t.dataset.hlDel != null) {
+        const i = Number(t.dataset.hlDel);
+        hlState.list.splice(i, 1);
+        if (hlState.edit === i) hlState.edit = null;
+        else if (hlState.edit != null && hlState.edit > i) hlState.edit -= 1;
+        renderHlList(); renderHlForm();
+        setStatus($('#hl-status'), 'Removed — press Save highlights to apply', '');
+      }
+      else if (t.dataset.hlUp != null) hlMove(Number(t.dataset.hlUp), -1);
+      else if (t.dataset.hlDown != null) hlMove(Number(t.dataset.hlDown), 1);
+    });
+    const addBtn = $('#hl-add');
+    if (addBtn) addBtn.addEventListener('click', () => {
+      hlState.list.push(hlEmpty());
+      hlState.edit = hlState.list.length - 1;
+      renderHlList(); renderHlForm();
+      const t = $('#hlf-title'); if (t) t.focus();
+    });
+    const saveBtn = $('#hl-save');
+    if (saveBtn) saveBtn.addEventListener('click', saveHighlights);
+
+    const wrap = $('#hl-form-wrap');
+    if (!wrap) return;
+    wrap.addEventListener('input', (e) => {
+      const h = hlState.list[hlState.edit];
+      if (!h || !e.target) return;
+      const id = e.target.id;
+      if (id === 'hlf-title') h.title = e.target.value;
+      else if (id === 'hlf-date') h.date = e.target.value;
+      else if (id === 'hlf-slug') h.slug = e.target.value;
+      else if (id === 'hlf-short') h.short = e.target.value;
+      else if (id === 'hlf-desc') h.description = e.target.value;
+      else if (e.target.dataset.pf && e.target.dataset.pi != null) {
+        const p = h.photos[Number(e.target.dataset.pi)];
+        if (p) p[e.target.dataset.pf] = e.target.value;
+      } else if (e.target.dataset.qf && e.target.dataset.qi != null) {
+        const q = h.quotes[Number(e.target.dataset.qi)];
+        if (q) q[e.target.dataset.qf] = e.target.value;
+      } else if (e.target.dataset.lf && e.target.dataset.li != null) {
+        const l = h.links[Number(e.target.dataset.li)];
+        if (l) l[e.target.dataset.lf] = e.target.value;
+      }
+    });
+    wrap.addEventListener('click', (e) => {
+      const h = hlState.list[hlState.edit];
+      if (!h) return;
+      const t = e.target.closest && e.target.closest('button');
+      if (t) {
+        if (t.id === 'hlf-add-photo') { h.photos.push({ url: '', caption: '' }); renderHlForm(); }
+        else if (t.id === 'hlf-add-quote') { h.quotes.push({ text: '', attribution: '' }); renderHlForm(); }
+        else if (t.id === 'hlf-add-link') { h.links.push({ label: '', url: '' }); renderHlForm(); }
+        else if (t.id === 'hlf-done') { hlState.edit = null; renderHlList(); renderHlForm(); }
+        else if (t.dataset.hlPdel != null) { h.photos.splice(Number(t.dataset.hlPdel), 1); renderHlForm(); }
+        else if (t.dataset.hlQdel != null) { h.quotes.splice(Number(t.dataset.hlQdel), 1); renderHlForm(); }
+        else if (t.dataset.hlLdel != null) { h.links.splice(Number(t.dataset.hlLdel), 1); renderHlForm(); }
+      }
+    });
+    wrap.addEventListener('change', (e) => {
+      const t = e.target;
+      if (t && t.dataset && t.dataset.hlUpload != null && t.files && t.files[0]) {
+        hlUpload(t.files[0], Number(t.dataset.hlUpload));
+        t.value = '';
+      }
+    });
+  }
+  bindHighlightsAdmin();
 
   // --------------------------------------------------------------------- boot
   async function boot() {
