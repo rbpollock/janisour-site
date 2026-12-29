@@ -45,8 +45,6 @@ class handler(BaseHTTPRequestHandler):
             _send(self, 500, {"ok": False, "error": str(exc)[:300]})
 
     def do_POST(self):
-        if not core.admin_write_allowed(self.headers.get("Cookie")):
-            return _send(self, 403, {"ok": False, "error": "Admin login required. Unlock /admin with the admin passcode."})
         body = _body(self)
         if body is None:
             return _send(self, 400, {"ok": False, "error": "Invalid JSON body."})

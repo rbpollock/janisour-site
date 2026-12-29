@@ -42,6 +42,6 @@ class handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
-            _send(self, 200, core.get_admin_config(self.headers.get("Cookie")))
+            _send(self, 200, core.get_admin_config())
         except Exception as exc:  # noqa: BLE001
             _send(self, 500, {"ok": False, "error": str(exc)[:300]})

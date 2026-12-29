@@ -122,18 +122,10 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return self._error(400, "Invalid JSON body.")
         try:
-            if path == "/api/admin/login":
-                return self._json({"ok": True, "authed": True, "message": "Local development: login not required."})
-            if path == "/api/admin/logout":
-                return self._json({"ok": True, "authed": False})
             if path == "/api/about":
-                if not core.admin_write_allowed(self.headers.get("Cookie")):
-                    return self._error(403, "Admin login required. Unlock /admin with the admin passcode.")
                 ok, res = core.save_about(body)
                 return self._json(res if ok else {"ok": False, "error": res}, status=200 if ok else 400)
             if path == "/api/organization":
-                if not core.admin_write_allowed(self.headers.get("Cookie")):
-                    return self._error(403, "Admin login required. Unlock /admin with the admin passcode.")
                 ok, res = core.save_organization(body)
                 return self._json(res if ok else {"ok": False, "error": res}, status=200 if ok else 400)
             if path == "/api/print/quote":
@@ -155,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/catalog":
                 return self._json(core.get_catalog())
             if path == "/api/admin/config":
-                return self._json(core.get_admin_config(self.headers.get("Cookie")))
+                return self._json(core.get_admin_config())
             if path == "/api/about":
                 return self._json(core.get_about())
             if path == "/api/organization":

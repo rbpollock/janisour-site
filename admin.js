@@ -25,11 +25,9 @@
   let adminCfg = null;
   let currentTab = 'about';
   const shortAddr = (a) => (a && a.length > 12 ? a.slice(0, 6) + '…' + a.slice(-4) : a || '');
-  const isLocked = () => !!(adminCfg && adminCfg.auth_required && !adminCfg.authed);
 
   function applyVisibility() {
-    const locked = isLocked();
-    TABS.forEach((t) => { $('#tab-' + t).hidden = locked || t !== currentTab; });
+    TABS.forEach((t) => { $('#tab-' + t).hidden = t !== currentTab; });
   }
 
   function showTab(name) {
@@ -41,7 +39,6 @@
     });
     applyVisibility();
     if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
-    if (isLocked()) return;
     if (name === 'print') loadPrint();
     if (name === 'catalogue') loadCatalogue();
     if (name === 'organisation') loadOrganisation();
@@ -50,24 +47,39 @@
   async function loadAdminConfig() {
     try { adminCfg = await api('/api/admin/config'); }
     catch (e) {
-      adminCfg = { backend: 'local', writable: true, auth_required: false, authed: true, tezos: [], ethereum: [] };
+      adminCfg = { backend: 'local', writable: true, storyblok: false, tezos: [], ethereum: [] };
     }
     renderSession();
     return adminCfg;
   }
 
+  function toggleOrgEditor() {
+    const c = adminCfg || {};
+    const editable = c.backend === 'local' && c.writable !== false;
+    const editor = $('#org-editor');
+    const ro = $('#org-readonly');
+    if (editor) editor.hidden = !editable;
+    if (ro) {
+      ro.hidden = editable;
+      if (!editable && !ro.dataset.filled) {
+        ro.innerHTML = '<h3>Organisation is managed in Storyblok</h3><p class="adm-note" style="margin:0">Edit the <strong>organisation</strong> story in Storyblok space <strong>' +
+          esc(c.storyblok_space || '') + '</strong> to control collection order, renames, hidden collections and the default filter.' +
+          (c.storyblok_editor ? ' <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '') + '</p>';
+      }
+    }
+  }
+
   function renderSession() {
     const c = adminCfg || {};
     const el = $('#adm-session');
-    const backendLabel = c.backend === 'github'
-      ? 'GitHub commits → ' + (c.repo || 'repo')
-      : c.backend === 'readonly'
-        ? 'Read-only (no storage configured on this deployment)'
-        : 'Local files (data/*.json)';
-    const parts = ['Storage: <b>' + esc(backendLabel) + '</b>'];
-    if (c.storyblok) parts.push('About: <b>Storyblok</b>');
-    if (c.backend === 'github' && (!c.passcode_configured || !c.secret_configured)) {
-      parts.push('<b style="color:#a11">Set ADMIN_PASSCODE and ADMIN_SECRET to enable saving</b>');
+    const sourceLabel = c.backend === 'storyblok'
+      ? 'Storyblok · space ' + (c.storyblok_space || '')
+      : c.backend === 'local'
+        ? 'Local files (data/*.json)'
+        : 'Read-only bundled JSON — set STORYBLOK_TOKEN to manage content in Storyblok';
+    const parts = ['Content: <b>' + esc(sourceLabel) + '</b>'];
+    if (c.backend === 'storyblok' && c.storyblok_editor) {
+      parts.push('<a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>');
     }
     const editors = [];
     if ((c.tezos || []).length) editors.push('Tezos ' + c.tezos.map(shortAddr).join(', '));
@@ -75,42 +87,30 @@
     if (editors.length) parts.push('Editor wallets: <b>' + esc(editors.join(' · ')) + '</b>');
     if (el) el.innerHTML = parts.join(' &nbsp;·&nbsp; ');
 
-    const locked = isLocked();
-    $('#adm-lock').hidden = !locked;
-    $('#adm-logout').hidden = !(c.auth_required && c.authed);
+    const callout = $('#adm-callout');
+    if (callout) {
+      if (c.backend === 'storyblok') {
+        callout.hidden = false;
+        callout.innerHTML = '<h3>Content is managed in Storyblok</h3>' +
+          '<p class="adm-note" style="margin:0 0 12px">Edit the <b>about</b> and <b>organisation</b> stories in Storyblok space <b>' + esc(c.storyblok_space || '') +
+          '</b> and publish. The gallery reads published content through the Storyblok Content API (60 s cache), so changes are live without a redeploy.</p>' +
+          (c.storyblok_editor ? '<div class="adm-actions" style="margin-top:0"><a class="adm-btn" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a></div>' : '');
+      } else if (c.backend === 'readonly') {
+        callout.hidden = false;
+        callout.innerHTML = '<h3>Read-only deployment</h3><p class="adm-note" style="margin:0">This deployment serves the bundled JSON files. Add <code>STORYBLOK_TOKEN</code> (and <code>STORYBLOK_SPACE_ID</code>) to the project environment to manage content in Storyblok, or run the local dev server to edit the JSON files directly.</p>';
+      } else {
+        callout.hidden = true;
+      }
+    }
     const orgBtn = $('#org-save');
     if (orgBtn) {
-      orgBtn.disabled = !c.writable;
-      orgBtn.title = c.writable ? '' : 'Read-only deployment — configure GitHub storage or edit locally.';
+      orgBtn.disabled = !(c.backend === 'local' && c.writable !== false);
+      orgBtn.title = orgBtn.disabled ? 'Managed in Storyblok (or read-only)' : '';
     }
+    toggleOrgEditor();
     applyVisibility();
   }
 
-  $('#adm-lock-form').addEventListener('submit', async (ev) => {
-    ev.preventDefault();
-    const status = $('#adm-lock-status');
-    const btn = $('#adm-unlock');
-    btn.disabled = true;
-    setStatus(status, 'Unlocking…');
-    try {
-      await postJSON('/api/admin/login', { passcode: $('#adm-passcode').value });
-      $('#adm-passcode').value = '';
-      await loadAdminConfig();
-      try { await loadAbout(); } catch (e) { /* ignore */ }
-      showTab(currentTab);
-      setStatus(status, 'Unlocked ✓', 'ok');
-    } catch (err) {
-      setStatus(status, String(err.message || err), 'err');
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  $('#adm-logout').addEventListener('click', async () => {
-    try { await postJSON('/api/admin/logout', {}); } catch (e) { /* ignore */ }
-    await loadAdminConfig();
-    showTab('about');
-  });
   $$('.adm-tab').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
   // ------------------------------------------------------------------ about
@@ -139,7 +139,8 @@
     locked.hidden = editable;
     if (!editable) {
       locked.innerHTML = data.source === 'storyblok'
-        ? '<h3>Managed in Storyblok</h3><p style="margin:0">About content is published from Storyblok. Edit the story in Storyblok and it appears here and on the site immediately (the server fetches the Content API on request). This editor is read-only while <code>STORYBLOK_TOKEN</code> is set.</p>'
+        ? '<h3>Managed in Storyblok</h3><p style="margin:0 0 12px">About content is published from the <code>about</code> story in Storyblok space <code>' + esc((adminCfg && adminCfg.storyblok_space) || '') + '</code>. Edit it in Storyblok and publish — the gallery reads the Content API within 60 seconds.</p>' +
+          (adminCfg && adminCfg.storyblok_editor ? '<a class="adm-btn" href="' + esc(adminCfg.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '')
         : '<h3>Read-only deployment</h3><p style="margin:0">Content cannot be saved on this hosted deployment (serverless functions have a read-only filesystem). Edit locally with the local server and redeploy, or connect Storyblok via <code>STORYBLOK_TOKEN</code>.</p>';
     }
     $('#a-title').value = data.title || '';
@@ -180,12 +181,9 @@
     try {
       const saved = await postJSON('/api/about', payload);
       aboutData = saved;
-      const viaGithub = saved.saved === 'github';
-      setStatus(status, viaGithub
-        ? 'Saved ✓ Committed to GitHub — the live site updates after the next deploy (~1 min).'
-        : 'Saved ✓ Visible on the site now.', 'ok');
+      setStatus(status, 'Saved ✓ Visible on the site now.', 'ok');
       const src = $('#about-source');
-      src.innerHTML = 'Source: <b>' + (viaGithub ? 'GitHub (data/about.json on ' + esc(saved.commit_branch || adminCfg && adminCfg.repo || 'repo') + ')' : 'local JSON (data/about.json)') + '</b>' +
+      src.innerHTML = 'Source: <b>local JSON (data/about.json)</b>' +
         (saved.updated_at ? ' · updated ' + esc(saved.updated_at.replace('T', ' ').slice(0, 16)) + ' UTC' : '');
     } catch (err) {
       setStatus(status, String(err.message || err), 'err');
@@ -212,6 +210,35 @@
     sel.innerHTML = '<option value="all">All collections</option>' + collections.map((c) => '<option value="' + esc(c.slug) + '">' + esc(c.name) + ' (' + c.count + ')</option>').join('');
     sel.value = df.collection || 'all';
     if (!sel.value) sel.value = 'all';
+    renderOrgReadonly(org, collections);
+  }
+
+  function renderOrgReadonly(org, collections) {
+    const ro = $('#org-readonly');
+    if (!ro) return;
+    const c = adminCfg || {};
+    const bySlug = new Map(collections.map((x) => [x.slug, x]));
+    const hidden = new Set(org.hidden_collections || []);
+    const renames = org.collection_renames || {};
+    const order = (org.collection_order && org.collection_order.length) ? org.collection_order : collections.map((x) => x.slug);
+    const ordered = [...new Set(order)].map((slug) => bySlug.get(slug)).filter(Boolean);
+    const df = org.default_filter || {};
+    const bits = [];
+    bits.push('<h3>Organisation — ' + (org.source === 'storyblok' ? 'managed in Storyblok' : 'read-only') + '</h3>');
+    bits.push('<p class="adm-note" style="margin:0 0 12px">' +
+      (org.source === 'storyblok'
+        ? 'These values come from the <strong>organisation</strong> story in Storyblok space <strong>' + esc(c.storyblok_space || '') + '</strong>. Edit them there and publish.'
+        : 'This deployment cannot write files. Set <code>STORYBLOK_TOKEN</code> to manage content in Storyblok, or edit locally.') +
+      (c.storyblok_editor ? ' <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '') +
+      '</p>');
+    bits.push('<p class="adm-note" style="margin:0 0 10px">Default filter: <strong>' + esc(df.platform || 'all') + '</strong> · collection <strong>' + esc(df.collection || 'all') + '</strong> · sort <strong>' + esc(df.sort || 'newest') + '</strong>' + (df.sale ? ' · for sale only' : '') + '</p>');
+    if (ordered.length) {
+      bits.push('<p class="adm-note" style="margin:0 0 6px">Collection order:</p><div style="font-size:12px;line-height:1.95">' +
+        ordered.map((x, i) => '<span style="white-space:nowrap">' + (i + 1) + '. ' + esc(renames[x.slug] || x.name) + (hidden.has(x.slug) ? ' <span style="opacity:.45">(hidden)</span>' : '') + '</span>').join(' &nbsp;·&nbsp; ') +
+        '</div>');
+    }
+    ro.innerHTML = bits.join('');
+    ro.dataset.filled = '1';
   }
 
   function renderCollRows() {
@@ -270,11 +297,8 @@
     btn.disabled = true;
     setStatus(status, 'Saving…');
     try {
-      const res = await postJSON('/api/organization', payload);
-      const viaGithub = res && res.saved === 'github';
-      setStatus(status, viaGithub
-        ? 'Saved ✓ Committed to GitHub — the live site updates after the next deploy (~1 min).'
-        : 'Saved ✓ The site uses this on next load.', 'ok');
+      await postJSON('/api/organization', payload);
+      setStatus(status, 'Saved ✓ The site uses this on next load.', 'ok');
       await loadOrganisation();
     } catch (err) {
       setStatus(status, String(err.message || err), 'err');

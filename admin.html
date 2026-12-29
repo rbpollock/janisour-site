@@ -75,24 +75,13 @@
         <button class="adm-tab" data-tab="catalogue">Catalogue</button>
       </nav>
     </div>
-    <div style="display:flex;align-items:center;gap:16px">
-      <button class="adm-link" id="adm-logout" hidden style="background:none;border:0;padding:0;cursor:pointer">Sign out</button>
-      <a class="adm-link" href="/" target="_blank">View site ↗</a>
-    </div>
+    <a class="adm-link" href="/" target="_blank">View site ↗</a>
   </header>
 
   <main class="adm-wrap">
     <div id="adm-session" class="adm-source" style="margin-bottom:14px"></div>
 
-    <div id="adm-lock" class="adm-card" hidden>
-      <h3>Editor access</h3>
-      <p class="adm-note" style="margin-top:0">This deployment saves edits by committing to GitHub, so the editor is protected. Enter the admin passcode to unlock it in this browser (valid for 12 hours). In the gallery, the Admin shortcut only appears when a connected wallet is on the editor allowlist.</p>
-      <form id="adm-lock-form" class="adm-actions" style="margin-top:12px">
-        <input id="adm-passcode" type="password" autocomplete="current-password" placeholder="Admin passcode" style="font:13px Helvetica,Arial,sans-serif;border:1px solid rgba(17,17,17,.3);padding:8px 9px;min-width:220px">
-        <button type="submit" class="adm-btn" id="adm-unlock">Unlock editor</button>
-        <span class="adm-status" id="adm-lock-status"></span>
-      </form>
-    </div>
+    <div id="adm-callout" class="adm-card" hidden></div>
 
     <!-- ABOUT -->
     <section id="tab-about">
@@ -125,13 +114,15 @@
           <span class="adm-status" id="about-status"></span>
         </div>
       </form>
-      <p class="adm-note">Prefer Storyblok? Set <code>STORYBLOK_TOKEN</code> (and optionally <code>STORYBLOK_ABOUT_SLUG</code>, default <code>about</code>) in the environment. The server then reads the About content from Storyblok's Content API (fields: title, name, handle, tagline, paragraphs, links, contact, footer) and this editor becomes read-only.</p>
+      <p class="adm-note">Content is managed in Storyblok (space <code>297555447568250</code>): the <code>about</code> story drives this panel when <code>STORYBLOK_TOKEN</code> is set, and this local form is only used when running the dev server without a token. Fields: title, name, handle, tagline, paragraphs (blank line between), links (label + url blocks), contact, footer.</p>
     </section>
 
     <!-- ORGANISATION -->
     <section id="tab-organisation" hidden>
       <h2 class="adm-h">Organisation</h2>
       <p class="adm-sub">Control how the collection is organised: order of categories in the Index, rename them, hide categories from the wall, and pick the default filter visitors land on.</p>
+      <div id="org-readonly" class="adm-card" hidden></div>
+      <div id="org-editor">
       <div class="adm-card">
         <h3>Collections</h3>
         <table class="adm-table">
@@ -156,6 +147,8 @@
         <button class="adm-btn" id="org-save">Save organisation</button>
         <span class="adm-status" id="org-status"></span>
       </div>
+      </div>
+      <p class="adm-note">Managed in Storyblok? Edit the <code>organisation</code> story in space <code>297555447568250</code>: <code>collection_order</code>, <code>collection_renames</code>, <code>hidden_collections</code> (one slug per line), <code>default_platform</code>, <code>default_collection</code>, <code>default_sort</code>, <code>default_sale</code>.</p>
     </section>
 
     <!-- PRINT -->

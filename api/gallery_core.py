@@ -8,9 +8,6 @@ editorial organisation (data/organization.json), serves the About content
 quotes/orders (Prodigi adapter when PRINT_PROVIDER=prodigi + PRODIGI_API_KEY,
 otherwise a local "studio" request log).
 """
-import base64
-import hashlib
-import hmac
 import json
 import os
 import random
@@ -115,19 +112,126 @@ def _load_catalog_base():
     return _read_json(CATALOG_PATH, {"meta": {}, "items": []})
 
 
+def content_source():
+    """Where editorial content comes from.
+
+    storyblok -> STORYBLOK_TOKEN is set (hosted or local)
+    local     -> data/*.json edited on the local dev server
+    readonly  -> bundled data/*.json on a hosted deployment without a Storyblok token
+    """
+    if os.environ.get("STORYBLOK_TOKEN"):
+        return "storyblok"
+    return "local" if not IS_VERCEL else "readonly"
+
+
+def _storyblok_ttl():
+    try:
+        return max(0, int(os.environ.get("STORYBLOK_CACHE_TTL", "60")))
+    except ValueError:
+        return 60
+
+
+def _storyblok_story(slug):
+    token = os.environ.get("STORYBLOK_TOKEN")
+    if not token or not slug:
+        return None
+    region = os.environ.get("STORYBLOK_REGION", "api")  # api | us | eu
+    version = os.environ.get("STORYBLOK_VERSION", "published")
+    url = ("https://%s.storyblok.com/v2/cdn/stories/%s?token=%s&version=%s"
+           % (region, slug, token, version))
+    status, data = curl_json("GET", url, timeout=20)
+    if status != 200 or not isinstance(data, dict) or "story" not in data:
+        return None
+    return data["story"]
+
+
+def _storyblok_cached(key, loader):
+    ttl = _storyblok_ttl()
+    now = time.time()
+    with _LOCK:
+        hit = _CACHE.get(key)
+        if hit and ttl and (now - hit[0]) < ttl:
+            return hit[1]
+    value = loader()
+    if value is not None:
+        with _LOCK:
+            _CACHE[key] = (now, value)
+    return value
+
+
+def _sb_lines(value):
+    if isinstance(value, list):
+        return [str(v).strip() for v in value if str(v).strip()]
+    if not isinstance(value, str):
+        return []
+    return [ln.strip() for ln in re.split(r"\n+", value) if ln.strip()]
+
+
+def _storyblok_organization():
+    """Map the Storyblok `organisation` story onto data/organization.json shape."""
+    slug = os.environ.get("STORYBLOK_ORG_SLUG", "organisation")
+    story = _storyblok_story(slug) or (_storyblok_story("organization") if slug == "organisation" else None)
+    if not story:
+        return None
+    c = story.get("content") or {}
+    order = _sb_lines(c.get("collection_order"))
+    hidden = _sb_lines(c.get("hidden_collections"))
+    renames = {}
+    for ln in _sb_lines(c.get("collection_renames")):
+        for sep in ("|", "=>", "=", ":"):
+            if sep in ln:
+                k, _, v = ln.partition(sep)
+                k, v = k.strip(), v.strip()
+                if k and v:
+                    renames[k] = v
+                break
+    def pick(value, allowed, default):
+        return value if value in allowed else default
+    sale = c.get("default_sale")
+    if isinstance(sale, str):
+        sale = sale.strip().lower() in ("true", "1", "yes", "on")
+    org = {
+        "collection_order": order,
+        "collection_renames": renames,
+        "hidden_collections": hidden,
+        "default_filter": {
+            "platform": pick(c.get("default_platform"), {"all", "objkt", "transient"}, "all"),
+            "collection": str(c.get("default_collection") or "all").strip() or "all",
+            "sort": pick(c.get("default_sort"), {"newest", "oldest", "az", "price_asc", "price_desc"}, "newest"),
+            "sale": bool(sale),
+        },
+        "updated_at": story.get("published_at") or story.get("updated_at") or now_iso(),
+        "source": "storyblok",
+    }
+    return org
+
+
 def get_organization():
+    if content_source() == "storyblok":
+        sb = _storyblok_cached("sb_org", _storyblok_organization)
+        if sb is not None:
+            org = dict(sb)
+            org.setdefault("collection_order", [])
+            org.setdefault("collection_renames", {})
+            org.setdefault("hidden_collections", [])
+            org.setdefault("default_filter", {"platform": "all", "collection": "all", "sale": False, "sort": "newest"})
+            return org
     org = _read_json(ORG_PATH, {}) or {}
     org.setdefault("collection_order", [])
     org.setdefault("collection_renames", {})
     org.setdefault("hidden_collections", [])
     org.setdefault("default_filter", {"platform": "all", "collection": "all", "sale": False, "sort": "newest"})
+    org.setdefault("source", "local")
     return org
 
 
 def get_catalog():
     """Catalogue with editorial overrides (hidden / renamed / reordered collections)."""
     base = _cached_json(CATALOG_PATH, "catalog_base", _load_catalog_base)
-    org = _cached_json(ORG_PATH, "org", get_organization)
+    if content_source() == "storyblok":
+        org = get_organization()
+    else:
+        org = _cached_json(ORG_PATH, "org", get_organization)
     hidden = set(org.get("hidden_collections") or [])
     renames = org.get("collection_renames") or {}
     order = org.get("collection_order") or []
@@ -207,17 +311,10 @@ def _richtext_paragraphs(node, out=None):
 
 
 def _storyblok_about():
-    token = os.environ.get("STORYBLOK_TOKEN")
-    if not token:
+    story = _storyblok_story(os.environ.get("STORYBLOK_ABOUT_SLUG", "about"))
+    if not story:
         return None
-    slug = os.environ.get("STORYBLOK_ABOUT_SLUG", "about")
-    region = os.environ.get("STORYBLOK_REGION", "api")  # api | us | eu
-    url = ("https://%s.storyblok.com/v2/cdn/stories/%s?token=%s&version=published"
-           % (region, slug, token))
-    status, data = curl_json("GET", url, timeout=20)
-    if status != 200 or not isinstance(data, dict) or "story" not in data:
-        return None
-    content = (data.get("story") or {}).get("content") or {}
+    content = story.get("content") or {}
     about = {
         "title": content.get("title") or "About",
         "name": content.get("name") or "Janis",
@@ -227,7 +324,7 @@ def _storyblok_about():
         "links": [],
         "contact": content.get("contact") or "",
         "footer": content.get("footer") or "",
-        "updated_at": (data.get("story") or {}).get("published_at") or now_iso(),
+        "updated_at": story.get("published_at") or story.get("updated_at") or now_iso(),
         "source": "storyblok",
     }
     paras = content.get("paragraphs")
@@ -246,161 +343,57 @@ def _storyblok_about():
 
 
 def get_about():
-    sb = _storyblok_about()
+    sb = _storyblok_cached("sb_about", _storyblok_about)
     if sb:
+        sb = dict(sb)
         sb["editable"] = False
         sb["storyblok"] = True
+        sb["saved"] = "storyblok"
         return sb
     about = _cached_json(ABOUT_PATH, "about", lambda: _read_json(ABOUT_PATH, {})) or {}
     about = dict(about)
     about["source"] = "local"
-    about["editable"] = (not IS_VERCEL) or storage_backend() == "github"
-    about["storyblok"] = bool(os.environ.get("STORYBLOK_TOKEN"))
-    about["saved"] = storage_backend()
+    about["editable"] = content_source() == "local"
+    about["storyblok"] = False
+    about["saved"] = content_source()
     return about
 
 
 # -------------------------------------------------------------------- admin
-ADMIN_COOKIE = "janis_admin"
-_LOCAL_ADMIN_SECRET = None
-
-
 def _env_list(name):
     return [x.strip() for x in (os.environ.get(name) or "").split(",") if x.strip()]
 
 
-def storage_backend():
-    """local files (dev) | github commits (hosted, configured) | readonly."""
-    if not IS_VERCEL:
-        return "local"
-    if os.environ.get("GITHUB_TOKEN") and os.environ.get("GITHUB_REPO"):
-        return "github"
-    return "readonly"
-
-
-def _admin_secret():
-    secret = os.environ.get("ADMIN_SECRET")
-    if secret:
-        return secret
-    if IS_VERCEL:
-        return None
-    global _LOCAL_ADMIN_SECRET
-    if not _LOCAL_ADMIN_SECRET:
-        _LOCAL_ADMIN_SECRET = os.urandom(32).hex()
-    return _LOCAL_ADMIN_SECRET
-
-
-def get_admin_config(cookie_header=None):
-    """Public admin settings: wallet allowlist, storage backend, session state."""
+def get_admin_config():
+    """Editor wallet allowlist + content source info for the /admin shortcut."""
     file_cfg = _read_json(ADMINS_PATH, {}) or {}
     tez = [str(a).strip() for a in (file_cfg.get("tezos") or []) if str(a).strip()] + _env_list("ADMIN_TEZ")
-    evm = [str(a).strip().lower() for a in (file_cfg.get("ethereum") or []) if str(a).strip()] + [a.lower() for a in _env_list("ADMIN_EVM")]
-    tez = list(dict.fromkeys(tez))
-    evm = list(dict.fromkeys(evm))
-    backend = storage_backend()
-    auth_required = bool(IS_VERCEL and backend == "github")
+    evm = ([str(a).strip().lower() for a in (file_cfg.get("ethereum") or []) if str(a).strip()]
+           + [a.lower() for a in _env_list("ADMIN_EVM")])
+    source = content_source()
+    space = os.environ.get("STORYBLOK_SPACE_ID") or "297555447568250"
     return {
-        "tezos": tez,
-        "ethereum": evm,
-        "backend": backend,
-        "repo": (os.environ.get("GITHUB_REPO") or "") if backend == "github" else "",
-        "writable": backend in ("local", "github"),
-        "auth_required": auth_required,
-        "authed": (not auth_required) or admin_session_valid(cookie_header),
-        "passcode_configured": bool(os.environ.get("ADMIN_PASSCODE")),
-        "secret_configured": bool(os.environ.get("ADMIN_SECRET")) or not IS_VERCEL,
-        "storyblok": bool(os.environ.get("STORYBLOK_TOKEN")),
+        "tezos": list(dict.fromkeys(tez)),
+        "ethereum": list(dict.fromkeys(evm)),
+        "backend": source,
+        "writable": source == "local",
+        "auth_required": False,
+        "authed": True,
+        "storyblok": source == "storyblok",
+        "storyblok_space": space if source == "storyblok" else "",
+        "storyblok_editor": ("https://app.storyblok.com/#!/me/spaces/%s/stories" % space) if source == "storyblok" else "",
+        "print_provider": os.environ.get("PRINT_PROVIDER") or "studio",
     }
-
-
-def verify_admin_passcode(passcode):
-    expected = os.environ.get("ADMIN_PASSCODE")
-    if not expected:
-        return False
-    return hmac.compare_digest(str(passcode or ""), expected)
-
-
-def make_admin_cookie(hours=12):
-    secret = _admin_secret()
-    if not secret:
-        return None
-    exp = int(time.time()) + int(hours) * 3600
-    payload = str(exp)
-    sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
-    return payload + "." + sig
-
-
-def admin_session_valid(cookie_header):
-    if not cookie_header:
-        return False
-    value = ""
-    for part in cookie_header.split(";"):
-        k, _, v = part.strip().partition("=")
-        if k == ADMIN_COOKIE:
-            value = v.strip()
-            break
-    if not value or "." not in value:
-        return False
-    payload, _, sig = value.rpartition(".")
-    secret = _admin_secret()
-    if not secret:
-        return False
-    expected = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
-    if not hmac.compare_digest(sig, expected):
-        return False
-    try:
-        return int(payload) > time.time()
-    except ValueError:
-        return False
-
-
-def admin_write_allowed(cookie_header):
-    """Local dev is open; hosted writes require a valid admin session."""
-    if not IS_VERCEL:
-        return True
-    if storage_backend() != "github":
-        return False
-    return admin_session_valid(cookie_header)
-
-
-def _github_put_json(path, payload, message):
-    """Commit a JSON file to the GitHub repo (Contents API)."""
-    token = os.environ.get("GITHUB_TOKEN")
-    repo = os.environ.get("GITHUB_REPO")
-    branch = os.environ.get("GITHUB_BRANCH") or "main"
-    api = (os.environ.get("GITHUB_API_BASE") or "https://api.github.com").rstrip("/")
-    if not token or not repo:
-        return False, "GitHub storage is not configured (GITHUB_TOKEN / GITHUB_REPO)."
-    headers = {
-        "Authorization": "Bearer " + token,
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "janisour-gallery-admin",
-    }
-    url = "%s/repos/%s/contents/%s" % (api, repo, path)
-    sha = None
-    status, data = curl_json("GET", url + "?ref=" + branch, headers=headers, timeout=25)
-    if status == 200 and isinstance(data, dict) and data.get("sha"):
-        sha = data["sha"]
-    raw = (json.dumps(payload, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
-    body = {
-        "message": message,
-        "content": base64.b64encode(raw).decode("ascii"),
-        "branch": branch,
-    }
-    if sha:
-        body["sha"] = sha
-    status, data = curl_json("PUT", url, payload=body, headers=headers, timeout=30)
-    if status in (200, 201):
-        return True, None
-    msg = ""
-    if isinstance(data, dict):
-        msg = data.get("message") or json.dumps(data)[:200]
-    return False, "GitHub commit failed (HTTP %s): %s" % (status, msg)
 
 
 def save_about(payload):
     if not isinstance(payload, dict):
         return False, "Expected a JSON object."
+    source = content_source()
+    if source == "storyblok":
+        return False, "Content is managed in Storyblok — edit the About story there."
+    if source == "readonly":
+        return False, "This deployment is read-only. Set STORYBLOK_TOKEN to manage content in Storyblok."
     current = _read_json(ABOUT_PATH, {}) or {}
     for key in ("title", "name", "handle", "tagline", "contact", "footer"):
         if key in payload and isinstance(payload[key], str):
@@ -418,21 +411,6 @@ def save_about(payload):
                 links.append({"label": str(l.get("label", "")).strip()[:120] or l["url"], "url": l["url"].strip()[:500]})
         current["links"] = links
     current["updated_at"] = now_iso()
-    backend = storage_backend()
-    if backend == "github":
-        ok, err = _github_put_json("data/about.json", current, "Update About content via the gallery admin")
-        if not ok:
-            return False, err
-        out = dict(current)
-        out["source"] = "local"
-        out["editable"] = True
-        out["storyblok"] = bool(os.environ.get("STORYBLOK_TOKEN"))
-        out["saved"] = "github"
-        with _LOCK:
-            _CACHE["about"] = (_mtime(ABOUT_PATH), out)
-        return True, out
-    if IS_VERCEL:
-        return False, "This deployment is read-only. Connect GitHub storage (GITHUB_TOKEN + GITHUB_REPO) or Storyblok, or edit locally and redeploy."
     _write_json(ABOUT_PATH, current)
     with _LOCK:
         _CACHE.pop("about", None)
@@ -442,6 +420,11 @@ def save_about(payload):
 def save_organization(payload):
     if not isinstance(payload, dict):
         return False, "Expected a JSON object."
+    source = content_source()
+    if source == "storyblok":
+        return False, "Organisation is managed in Storyblok — edit the organisation story there."
+    if source == "readonly":
+        return False, "This deployment is read-only. Set STORYBLOK_TOKEN to manage content in Storyblok."
     base = get_catalog()
     valid_slugs = {c["slug"] for c in base["meta"]["collections"]}
     all_slugs = {c["slug"] for c in (_read_json(CATALOG_PATH, {}).get("meta", {}).get("collections") or [])}
@@ -472,19 +455,6 @@ def save_organization(payload):
             df["collection"] = payload["default_filter"]["collection"]
         org["default_filter"] = df
     org["updated_at"] = now_iso()
-    backend = storage_backend()
-    if backend == "github":
-        ok, err = _github_put_json("data/organization.json", org, "Update gallery organisation via the gallery admin")
-        if not ok:
-            return False, err
-        out = dict(org)
-        out["saved"] = "github"
-        with _LOCK:
-            _CACHE["org"] = (_mtime(ORG_PATH), dict(org))
-            _CACHE.pop("catalog", None)
-        return True, out
-    if IS_VERCEL:
-        return False, "This deployment is read-only. Connect GitHub storage (GITHUB_TOKEN + GITHUB_REPO), or edit locally and redeploy."
     _write_json(ORG_PATH, org)
     with _LOCK:
         _CACHE.pop("org", None)
