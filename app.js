@@ -1587,8 +1587,10 @@
     return { active: true, mode: 'desktop', n, total, slots, reserved, rect, section: sec };
   }
 
-  // Mobile flow grid: reserve a 2x2 block in the 3/4 column grid, always inside
-  // the part of the wall currently visible on screen (below the fixed bar).
+  // Mobile flow grid: reserve a 2x2 block in the 3/4 column grid. Placement is
+  // always inside the currently visible viewport (using visualViewport when
+  // available) and biased toward the vertical middle of the screen so it never
+  // lands at the bottom edge or far down the page.
   function hlComputeGapMobile(list) {
     const W = L.W;
     const cols = W < 480 ? 3 : 4;
@@ -1604,28 +1606,36 @@
       if ((r0 + spanR - 1) * cols + spanC - 1 < total) valid.push(r0);
     }
     if (!valid.length) return null;
+    const vv = window.visualViewport;
+    const viewTop = vv && typeof vv.pageTop === 'number' ? vv.pageTop : window.scrollY;
+    const viewH = vv && vv.height ? vv.height : window.innerHeight;
+    const viewBottom = viewTop + viewH;
     const wallRect = wall.getBoundingClientRect();
     const wallTopDoc = wallRect.top + window.scrollY;
     const blockH = spanR * cw;
-    const topDoc = window.scrollY + 52; // keep clear of the fixed top bar
-    const bottomDoc = window.scrollY + window.innerHeight - 12;
+    const topDoc = viewTop + 56;           // keep clear of the fixed top bar
+    const bottomDoc = viewBottom - 18;
     const rMinVis = Math.ceil((topDoc - wallTopDoc - padTop) / cw);
     const rMaxVis = Math.floor((bottomDoc - wallTopDoc - padTop - blockH) / cw);
     let visible = valid.filter((r0) => r0 >= rMinVis && r0 <= rMaxVis);
+    const centerRow = Math.round((viewTop + viewH * 0.5 - wallTopDoc - padTop) / cw - spanR / 2);
     if (!visible.length) {
-      // viewport shorter than expected: pick the valid row nearest the middle
-      const center = Math.round((window.scrollY + window.innerHeight * 0.5 - wallTopDoc - padTop) / cw - spanR / 2);
-      visible = valid.slice().sort((a, b) => Math.abs(a - center) - Math.abs(b - center)).slice(0, 2);
+      visible = valid.slice().sort((a, b) => Math.abs(a - centerRow) - Math.abs(b - centerRow)).slice(0, 2);
     }
+    // Prefer rows whose block sits near the middle of the visible screen.
+    const offsetOf = (r0) => Math.abs((wallTopDoc + padTop + (r0 + spanR / 2) * cw) - (viewTop + viewH * 0.5));
+    const minOff = Math.min.apply(null, visible.map(offsetOf));
+    const near = visible.filter((r0) => offsetOf(r0) <= minOff + cw * 0.6);
+    if (near.length) visible = near;
     let sel = null, bestScore = -1e9;
     for (let t = 0; t < 80; t++) {
       const r0 = visible[Math.floor(Math.random() * visible.length)];
       const c0 = Math.floor(Math.random() * (cols - spanC + 1));
       if (r0 === 0 && c0 === 0) continue;
       const sec = { fx: (c0 + spanC / 2) / cols, fy: (r0 + spanR / 2) / rows };
-      const dPrev = hlLastSection ? Math.hypot(sec.fx - hlLastSection.fx, sec.fy - hlLastSection.fy) : 1;
-      const dNow = hlLastSection ? Math.hypot(sec.fx - hlLastSection.fx, sec.fy - hlLastSection.fy) : 1;
-      const score = dPrev + dNow * 0.001;
+      const dHoriz = hlLastSection ? Math.abs(sec.fx - hlLastSection.fx) : 1;
+      const dVert = hlLastSection ? Math.abs(sec.fy - hlLastSection.fy) : 0;
+      const score = dHoriz * 0.75 + dVert * 0.25 - offsetOf(r0) / Math.max(1, viewH) * 0.4 + Math.random() * 0.03;
       if (score > bestScore) { bestScore = score; sel = { r0, c0, sec }; }
     }
     if (!sel) return null;
@@ -1680,6 +1690,18 @@
     hlBlockEl.style.transition = '';
     hlBlockEl.style.transform = 'translate(' + pos.x + 'px,' + pos.y + 'px)';
     hlBlockEl.classList.add('on');
+    if (isMobile()) {
+      const r = hlBlockEl.getBoundingClientRect();
+      const vv = window.visualViewport;
+      const vTop = vv ? vv.offsetTop : 0;
+      const vH = vv && vv.height ? vv.height : window.innerHeight;
+      const topSafe = vTop + 54;
+      const bottomSafe = vTop + vH - 14;
+      if (r.top < topSafe || r.bottom > bottomSafe) {
+        const delta = r.top < topSafe ? (r.top - topSafe) : (r.bottom - bottomSafe);
+        window.scrollBy(0, delta);
+      }
+    }
     hlRemain = HL_SHOW_MS;
     hlResumeAt = Date.now();
     hlArmHide();
