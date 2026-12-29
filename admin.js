@@ -27,6 +27,7 @@
   const shortAddr = (a) => (a && a.length > 12 ? a.slice(0, 6) + '…' + a.slice(-4) : a || '');
   let walletState = { tez: null, evm: null };
   let walletWired = false;
+  let authBusy = false;
   let walletScriptPromise = null;
 
   function canEdit() {
@@ -56,7 +57,7 @@
       try {
         window.JanisWallet.onChange((st) => {
           walletState = st || { tez: null, evm: null };
-          renderAuth();
+          if (!authBusy) renderAuth();
         });
       } catch (e) { /* ignore */ }
     }
@@ -105,7 +106,9 @@
         publicKey: signed.publicKey || null,
       });
       setStatus(statusEl, 'Signed in ✓', 'ok');
+      authBusy = false;
       await refreshAdminState();
+      renderSession();
     } catch (err) {
       setStatus(statusEl, String((err && err.message) || err), 'err');
       if (btn) btn.disabled = false;
@@ -116,68 +119,48 @@
     const el = $('#adm-auth');
     if (!el) return;
     const c = adminCfg || {};
-    if (c.backend !== 'storyblok') {
-      el.hidden = true;
-      el.innerHTML = '';
-      return;
-    }
-    el.hidden = false;
+    if (c.backend !== 'storyblok') { el.hidden = true; el.innerHTML = ''; return; }
     if (!c.editing) {
-      el.innerHTML = '<h3>Inline editing</h3>' +
-        '<p class="adm-note" style="margin:0">Saving from this page is not enabled on this deployment yet — add <code>STORYBLOK_PERSONAL_TOKEN</code> and <code>ADMIN_SECRET</code> to the project environment. You can still edit both stories in Storyblok' +
-        (c.storyblok_editor ? ' — <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '') + '.</p>';
+      el.hidden = false;
+      el.innerHTML = '<p>Inline editing is not enabled here — set STORYBLOK_PERSONAL_TOKEN and ADMIN_SECRET.' +
+        (c.storyblok_editor ? ' <a class="adm-link" style="color:#f4f4f4" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Storyblok ↗</a>' : '') + '</p>';
       return;
     }
-    if (c.authed) {
-      el.innerHTML = '<h3>Inline editing · <span class="adm-pill">signed in</span></h3>' +
-        '<p class="adm-note" style="margin:0 0 10px">Signed in as <code>' + esc(c.admin_address || '') + '</code>' +
-        (c.session_expires_at ? ' · session until ' + esc(String(c.session_expires_at).replace('T', ' ').slice(0, 16)) + ' UTC' : '') +
-        '. Saving a form below writes to Storyblok and publishes immediately.</p>' +
-        '<div class="adm-auth-row"><button class="adm-btn alt" id="auth-signout" type="button">Sign out</button></div>';
-      const out = $('#auth-signout', el);
-      if (out) out.addEventListener('click', signOutAdmin);
-      return;
-    }
-    const tez = walletState && walletState.tez;
-    const addr = tez && tez.address;
+    if (c.authed) { el.hidden = true; el.innerHTML = ''; return; }
+    el.hidden = false;
+    const addr = walletState && walletState.tez && walletState.tez.address;
     const allowed = addr && (c.tezos || []).includes(addr);
-    let html = '<h3>Inline editing · admin sign-in</h3>' +
-      '<p class="adm-note" style="margin:0 0 4px">Editing from this page is wallet-gated. Connect an admin wallet and sign a one-time message (free, no transaction) to unlock the About and Organisation forms below — saves go straight to Storyblok via its Management API and publish immediately.</p>' +
-      '<div class="adm-auth-row">';
-    if (!addr) {
-      html += '<button class="adm-btn" id="auth-connect" type="button">Connect admin wallet</button>';
-    } else if (allowed) {
-      html += '<span class="adm-note" style="margin:0">Connected: <code>' + esc(addr) + '</code></span>' +
-        '<button class="adm-btn" id="auth-sign" type="button">Sign in as ' + esc(shortAddr(addr)) + '</button>';
-    } else {
-      html += '<span class="adm-note" style="margin:0">Connected wallet <code>' + esc(addr) + '</code> is not in the admin wallet list. Switch to an admin wallet in the wallet menu, or ask an admin to add this address.</span>';
-    }
-    html += '<span class="adm-status" id="auth-status"></span></div>';
-    el.innerHTML = html;
+    el.innerHTML = '<p>Sign in with an admin wallet to edit.</p>' +
+      '<button class="adm-btn" id="auth-go" type="button">' + (allowed ? 'Sign in as ' + esc(shortAddr(addr)) : 'Sign in') + '</button>' +
+      '<span class="adm-status" id="auth-status"></span>';
     const status = $('#auth-status', el);
-    const connectBtn = $('#auth-connect', el);
-    if (connectBtn) {
-      connectBtn.addEventListener('click', async () => {
-        connectBtn.disabled = true;
-        setStatus(status, 'Loading wallet…');
-        try {
-          const st = await ensureWallet();
-          if (!(st && st.tez && st.tez.address)) {
-            setStatus(status, 'Approve the connection in your wallet…');
-            await window.JanisWallet.connectTezos();
-            walletState = window.JanisWallet.getState();
-          }
-          renderAuth();
-        } catch (err) {
-          setStatus(status, String((err && err.message) || err), 'err');
-          connectBtn.disabled = false;
+    const go = $('#auth-go', el);
+    go.addEventListener('click', async () => {
+      authBusy = true;
+      go.disabled = true;
+      try {
+        let st = await ensureWallet();
+        if (!(st && st.tez && st.tez.address)) {
+          setStatus(status, 'Approve the connection in your wallet…');
+          await window.JanisWallet.connectTezos();
+          walletState = window.JanisWallet.getState();
         }
-      });
-    }
-    const signBtn = $('#auth-sign', el);
-    if (signBtn) signBtn.addEventListener('click', () => signInWithWallet(status, signBtn));
+        const a = walletState && walletState.tez && walletState.tez.address;
+        if (!a || !(c.tezos || []).includes(a)) {
+          setStatus(status, a ? 'That wallet is not an admin wallet.' : 'Wallet not connected.', 'err');
+          go.disabled = false;
+          authBusy = false;
+          return;
+        }
+        await signInWithWallet(status, go);
+      } catch (err) {
+        setStatus(status, String((err && err.message) || err), 'err');
+        go.disabled = false;
+      } finally {
+        authBusy = false;
+      }
+    });
   }
-
 
   function applyVisibility() {
     TABS.forEach((t) => { $('#tab-' + t).hidden = t !== currentTab; });
@@ -215,14 +198,10 @@
     if (ro) {
       ro.hidden = editable;
       if (!editable) {
-        ro.dataset.filled = '';
-        ro.innerHTML = '<h3>Organisation — read-only until you sign in</h3><p class="adm-note" style="margin:0">' +
-          (c.backend === 'storyblok'
-            ? (c.editing
-              ? 'Sign in with an admin wallet above to edit the <strong>organisation</strong> story here (collection order, renames, hidden collections, defaults and admin wallets).'
-              : 'Edit the <strong>organisation</strong> story in Storyblok space <strong>' + esc(c.storyblok_space || '') + '</strong> to control collection order, renames, hidden collections and the default filter.') +
-              (c.storyblok_editor ? ' <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '')
-            : 'This deployment is read-only — set STORYBLOK_TOKEN to manage content in Storyblok.') + '</p>';
+        ro.innerHTML = c.backend === 'storyblok'
+          ? (c.editing ? 'Sign in above to edit the organisation.' : 'Organisation is managed in Storyblok.') +
+            (c.storyblok_editor ? ' <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '')
+          : 'This deployment is read-only — set STORYBLOK_TOKEN to manage content in Storyblok.';
       }
     }
   }
@@ -232,51 +211,25 @@
     const el = $('#adm-session');
     const sourceLabel = c.backend === 'storyblok'
       ? 'Storyblok · space ' + (c.storyblok_space || '')
-      : c.backend === 'local'
-        ? 'Local files (data/*.json)'
-        : 'Read-only bundled JSON — set STORYBLOK_TOKEN to manage content in Storyblok';
-    const parts = ['Content: <b>' + esc(sourceLabel) + '</b>'];
+      : c.backend === 'local' ? 'Local files' : 'Read-only';
+    let html = 'Content: <b>' + esc(sourceLabel) + '</b>';
     if (c.backend === 'storyblok' && c.storyblok_editor) {
-      parts.push('<a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>');
+      html += ' &nbsp;·&nbsp; <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Storyblok editor ↗</a>';
     }
-    const editors = [];
-    if ((c.tezos || []).length) editors.push('Tezos ' + c.tezos.map(shortAddr).join(', '));
-    if ((c.ethereum || []).length) editors.push('EVM ' + c.ethereum.map(shortAddr).join(', '));
-    if (editors.length) parts.push('Editor wallets: <b>' + esc(editors.join(' · ')) + '</b>');
-    if (c.backend === 'storyblok' && c.editing) {
-      parts.push(c.authed
-        ? 'Editing: <b>signed in as ' + esc(shortAddr(c.admin_address || '')) + '</b>'
-        : 'Editing: <b>sign in with your admin wallet</b>');
-    }
-    if (el) el.innerHTML = parts.join(' &nbsp;·&nbsp; ');
-
-    const callout = $('#adm-callout');
-    if (callout) {
-      if (c.backend === 'storyblok') {
-        callout.hidden = false;
-        if (c.editing) {
-          callout.innerHTML = '<h3>Content is managed in Storyblok · inline editing enabled</h3>' +
-            '<p class="adm-note" style="margin:0 0 12px">The About and Organisation forms on this page write directly to the <b>about</b> and <b>organisation</b> stories in Storyblok space <b>' + esc(c.storyblok_space || '') +
-            '</b> through the Storyblok Management API and publish immediately, once an admin wallet is signed in above. The public site reads published content from the Content API (60 s cache). You can still open the full Storyblok editor for drafts, scheduling and revision history.</p>' +
-            (c.storyblok_editor ? '<div class="adm-actions" style="margin-top:0"><a class="adm-btn" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a></div>' : '');
-        } else {
-          callout.innerHTML = '<h3>Content is managed in Storyblok</h3>' +
-            '<p class="adm-note" style="margin:0 0 12px">Edit the <b>about</b> and <b>organisation</b> stories in Storyblok space <b>' + esc(c.storyblok_space || '') +
-            '</b> and publish. The gallery reads published content through the Storyblok Content API (60 s cache), so changes are live without a redeploy. Admin wallets live in the same story (<code>admin_tezos</code> / <code>admin_ethereum</code>).</p>' +
-            (c.storyblok_editor ? '<div class="adm-actions" style="margin-top:0"><a class="adm-btn" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a></div>' : '');
-        }
-      } else if (c.backend === 'readonly') {
-        callout.hidden = false;
-        callout.innerHTML = '<h3>Read-only deployment</h3><p class="adm-note" style="margin:0">This deployment serves the bundled JSON files. Add <code>STORYBLOK_TOKEN</code> (and <code>STORYBLOK_SPACE_ID</code>) to the project environment to manage content in Storyblok, or run the local dev server to edit the JSON files directly.</p>';
+    if (el) el.innerHTML = html;
+    const user = $('#adm-user');
+    if (user) {
+      if (c.backend === 'storyblok' && c.editing && c.authed) {
+        user.innerHTML = '<span>Signed in <code>' + esc(shortAddr(c.admin_address || '')) + '</code></span>' +
+          '<button type="button" id="auth-signout">Sign out</button>';
+        const out = $('#auth-signout', user);
+        if (out) out.addEventListener('click', signOutAdmin);
       } else {
-        callout.hidden = true;
+        user.innerHTML = '';
       }
     }
     const orgBtn = $('#org-save');
-    if (orgBtn) {
-      orgBtn.disabled = !canEdit();
-      orgBtn.title = orgBtn.disabled ? 'Sign in with an admin wallet to edit' : '';
-    }
+    if (orgBtn) { orgBtn.disabled = !canEdit(); }
     renderAuth();
     toggleOrgEditor();
     applyVisibility();
@@ -316,12 +269,9 @@
     if (!editable) {
       const c = adminCfg || {};
       locked.innerHTML = data.source === 'storyblok'
-        ? '<h3>' + (c.editing ? 'About — read-only until you sign in' : 'Managed in Storyblok') + '</h3><p style="margin:0 0 12px">' +
-          (c.editing
-            ? 'Sign in with an admin wallet above to edit the <code>about</code> story right here, or open Storyblok space <code>' + esc(c.storyblok_space || '') + '</code> and publish there.'
-            : 'About content is published from the <code>about</code> story in Storyblok space <code>' + esc(c.storyblok_space || '') + '</code>. Edit it in Storyblok and publish — the gallery reads the Content API within 60 seconds.') + '</p>' +
-          (c.storyblok_editor ? '<a class="adm-btn" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '')
-        : '<h3>Read-only deployment</h3><p style="margin:0">Content cannot be saved on this hosted deployment (serverless functions have a read-only filesystem). Edit locally with the local server and redeploy, or connect Storyblok via <code>STORYBLOK_TOKEN</code>.</p>';
+        ? (c.editing ? 'Sign in above to edit the About story.' : 'About is managed in Storyblok.' +
+            (c.storyblok_editor ? ' <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : ''))
+        : 'This deployment is read-only.';
     }
     $('#a-title').value = data.title || '';
     $('#a-handle').value = data.handle || '';
@@ -381,7 +331,22 @@
     const data = await api('/api/organization');
     const org = data.organization || {};
     const collections = data.collections || [];
-    orgState = { org, collections, order: collections.map((c) => c.slug), hidden: new Set(org.hidden_collections || []), renames: Object.assign({}, org.collection_renames || {}) };
+    let covers = {};
+    try {
+      const cat = await api('/api/catalog');
+      for (const it of cat.items || []) {
+        if (!it.collection_slug || covers[it.collection_slug]) continue;
+        if (it.image && it.image.thumb) covers[it.collection_slug] = it.image.thumb;
+      }
+    } catch (e) { /* covers are optional */ }
+    orgState = {
+      org, collections, covers,
+      order: collections.map((c) => c.slug),
+      hidden: new Set(org.hidden_collections || []),
+      renames: Object.assign({}, org.collection_renames || {}),
+      adminTezos: (org.admin_tezos || []).slice(),
+      adminEth: (org.admin_ethereum || []).slice(),
+    };
     renderCollRows();
 
     const df = org.default_filter || {};
@@ -392,67 +357,61 @@
     sel.innerHTML = '<option value="all">All collections</option>' + collections.map((c) => '<option value="' + esc(c.slug) + '">' + esc(c.name) + ' (' + c.count + ')</option>').join('');
     sel.value = df.collection || 'all';
     if (!sel.value) sel.value = 'all';
-    const tezBox = $('#org-admin-tez');
-    const ethBox = $('#org-admin-eth');
-    if (tezBox) tezBox.value = (org.admin_tezos || []).join('\n');
-    if (ethBox) ethBox.value = (org.admin_ethereum || []).join('\n');
-    renderOrgReadonly(org, collections);
+    renderAdminChips();
   }
 
-  function renderOrgReadonly(org, collections) {
-    const ro = $('#org-readonly');
-    if (!ro) return;
-    const c = adminCfg || {};
-    const bySlug = new Map(collections.map((x) => [x.slug, x]));
-    const hidden = new Set(org.hidden_collections || []);
-    const renames = org.collection_renames || {};
-    const order = (org.collection_order && org.collection_order.length) ? org.collection_order : collections.map((x) => x.slug);
-    const ordered = [...new Set(order)].map((slug) => bySlug.get(slug)).filter(Boolean);
-    const df = org.default_filter || {};
-    const bits = [];
-    bits.push('<h3>Organisation — ' + (org.source === 'storyblok' ? 'managed in Storyblok' : 'read-only') + '</h3>');
-    bits.push('<p class="adm-note" style="margin:0 0 12px">' +
-      (org.source === 'storyblok'
-        ? 'These values come from the <strong>organisation</strong> story in Storyblok space <strong>' + esc(c.storyblok_space || '') + '</strong>. Edit them there and publish.'
-        : 'This deployment cannot write files. Set <code>STORYBLOK_TOKEN</code> to manage content in Storyblok, or edit locally.') +
-      (c.storyblok_editor ? ' <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '') +
-      '</p>');
-    bits.push('<p class="adm-note" style="margin:0 0 10px">Default filter: <strong>' + esc(df.platform || 'all') + '</strong> · collection <strong>' + esc(df.collection || 'all') + '</strong> · sort <strong>' + esc(df.sort || 'newest') + '</strong>' + (df.sale ? ' · for sale only' : '') + '</p>');
-    if (ordered.length) {
-      bits.push('<p class="adm-note" style="margin:0 0 6px">Collection order:</p><div style="font-size:12px;line-height:1.95">' +
-        ordered.map((x, i) => '<span style="white-space:nowrap">' + (i + 1) + '. ' + esc(renames[x.slug] || x.name) + (hidden.has(x.slug) ? ' <span style="opacity:.45">(hidden)</span>' : '') + '</span>').join(' &nbsp;·&nbsp; ') +
-        '</div>');
-    }
-    const wallets = [...(c.tezos || []), ...(c.ethereum || [])];
-    bits.push('<p class="adm-note" style="margin:12px 0 0">Admin wallets: <span style="font-family:monospace;font-size:11px">' + (wallets.length ? wallets.map(esc).join(', ') : '—') + '</span><br>' +
-      (c.storyblok ? 'Add or remove admins by editing <code>admin_tezos</code> / <code>admin_ethereum</code> (one address per line) in the organisation story.' : 'Add or remove admins in data/admins.json or the ADMIN_TEZ / ADMIN_EVM env vars.') + '</p>');
-    ro.innerHTML = bits.join('');
-    ro.dataset.filled = '1';
+  function renderAdminChips() {
+    if (!orgState) return;
+    const me = (adminCfg && adminCfg.admin_address) || '';
+    const draw = (sel, arr) => {
+      const el = $(sel);
+      if (!el) return;
+      if (!arr.length) { el.innerHTML = '<span class="adm-note" style="margin:0">None</span>'; return; }
+      el.innerHTML = arr.map((a, i) =>
+        '<span class="adm-chip' + (a === me ? ' self' : '') + '" data-i="' + i + '">' + esc(a) +
+        '<button type="button" aria-label="Remove ' + esc(a) + '">×</button></span>').join('');
+      el.querySelectorAll('.adm-chip button').forEach((b) => b.addEventListener('click', () => {
+        const idx = Number(b.parentElement.dataset.i);
+        arr.splice(idx, 1);
+        renderAdminChips();
+      }));
+    };
+    draw('#admin-tez-chips', orgState.adminTezos);
+    draw('#admin-eth-chips', orgState.adminEth);
   }
 
   function renderCollRows() {
     if (!orgState) return;
     const bySlug = new Map(orgState.collections.map((c) => [c.slug, c]));
     const tbody = $('#coll-rows');
+    if (!tbody) return;
+    const term = (($('#coll-filter') && $('#coll-filter').value) || '').trim().toLowerCase();
     tbody.innerHTML = '';
-    orgState.order.forEach((slug, idx) => {
+    orgState.order.forEach((slug) => {
       const c = bySlug.get(slug);
       if (!c) return;
-      const tr = document.createElement('tr');
+      const label = orgState.renames[slug] || c.name;
+      if (term && !((c.name + ' ' + slug + ' ' + label).toLowerCase().includes(term))) return;
+      const idx = orgState.order.indexOf(slug);
       const hidden = orgState.hidden.has(slug);
+      const tr = document.createElement('tr');
+      tr.dataset.slug = slug;
+      if (hidden) tr.classList.add('is-hidden');
+      const cover = orgState.covers[slug];
       tr.innerHTML =
-        '<td><button class="adm-order-btn up" ' + (idx === 0 ? 'disabled' : '') + ' aria-label="Move up">↑</button> ' +
+        '<td style="white-space:nowrap"><button class="adm-order-btn up" ' + (idx === 0 ? 'disabled' : '') + ' aria-label="Move up">↑</button> ' +
         '<button class="adm-order-btn down" ' + (idx === orgState.order.length - 1 ? 'disabled' : '') + ' aria-label="Move down">↓</button></td>' +
-        '<td><input type="text" class="rename" value="' + esc(orgState.renames[slug] || c.name) + '" placeholder="' + esc(c.name) + '"></td>' +
-        '<td style="opacity:.55">' + esc(slug) + '</td>' +
-        '<td>' + c.count + '</td>' +
-        '<td><input type="checkbox" class="visible" ' + (hidden ? '' : 'checked') + '></td>';
+        '<td class="adm-cover-cell">' + (cover ? '<img class="adm-thumb" src="' + esc(cover) + '" alt="" loading="lazy">' : '') + '</td>' +
+        '<td><input type="text" class="rename" value="' + esc(label) + '" placeholder="' + esc(c.name) + '"><div class="adm-slug">' + esc(slug) + '</div></td>' +
+        '<td class="adm-n">' + esc(c.count || 0) + '</td>' +
+        '<td><input type="checkbox" class="visible" ' + (hidden ? '' : 'checked') + ' aria-label="Visible"></td>';
       tr.querySelector('.rename').addEventListener('input', (e) => {
         const v = e.target.value.trim();
         if (!v || v === c.name) delete orgState.renames[slug]; else orgState.renames[slug] = v;
       });
       tr.querySelector('.visible').addEventListener('change', (e) => {
         if (e.target.checked) orgState.hidden.delete(slug); else orgState.hidden.add(slug);
+        tr.classList.toggle('is-hidden', !e.target.checked);
       });
       tr.querySelector('.up').addEventListener('click', () => {
         if (idx === 0) return;
@@ -468,11 +427,35 @@
     });
   }
 
+  const collFilterEl = $('#coll-filter');
+  if (collFilterEl) collFilterEl.addEventListener('input', renderCollRows);
+  const adminTezAdd = $('#admin-tez-add');
+  if (adminTezAdd) adminTezAdd.addEventListener('click', () => {
+    if (!orgState) return;
+    const inp = $('#admin-tez-input');
+    const v = inp.value.trim();
+    if (!v) return;
+    if (!/^tz[123][1-9A-HJ-NP-Za-km-z]{33}$/.test(v)) { setStatus($('#org-status'), 'Enter a valid Tezos address.', 'err'); return; }
+    if (!orgState.adminTezos.includes(v)) orgState.adminTezos.push(v);
+    inp.value = '';
+    renderAdminChips();
+  });
+  const adminEthAdd = $('#admin-eth-add');
+  if (adminEthAdd) adminEthAdd.addEventListener('click', () => {
+    if (!orgState) return;
+    const inp = $('#admin-eth-input');
+    const v = inp.value.trim().toLowerCase();
+    if (!v) return;
+    if (!/^0x[0-9a-f]{40}$/.test(v)) { setStatus($('#org-status'), 'Enter a valid Ethereum address.', 'err'); return; }
+    if (!orgState.adminEth.includes(v)) orgState.adminEth.push(v);
+    inp.value = '';
+    renderAdminChips();
+  });
+
   $('#org-save').addEventListener('click', async () => {
     if (!orgState) return;
     const status = $('#org-status');
     const btn = $('#org-save');
-    const splitLines = (v) => String(v || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
     const payload = {
       collection_order: orgState.order,
       collection_renames: orgState.renames,
@@ -483,8 +466,8 @@
         sort: $('#df-sort').value,
         sale: $('#df-sale').value === '1',
       },
-      admin_tezos: splitLines($('#org-admin-tez').value),
-      admin_ethereum: splitLines($('#org-admin-eth').value),
+      admin_tezos: orgState.adminTezos.slice(),
+      admin_ethereum: orgState.adminEth.slice(),
     };
     btn.disabled = true;
     setStatus(status, 'Saving…');

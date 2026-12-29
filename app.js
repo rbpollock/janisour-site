@@ -503,11 +503,13 @@
   // Collections count only works that pass the current base filters
   // (platform / for-sale / search), so toggling “For sale only” updates the
   // list counts immediately while a collection's own filter is ignored.
+  const IDX_PAGE = 60;
+
   function renderIndexState() {
     const f = S.filter;
     const m = S.meta || { collections: [], platforms: {} };
     const q = f.q.trim().toLowerCase();
-    const base = S.items.filter((it) => {
+    const matchBase = (it) => {
       if (f.platform !== 'all' && it.platform !== f.platform) return false;
       if (f.sale && !it.listing) return false;
       if (q) {
@@ -515,7 +517,8 @@
         if (!hay.includes(q)) return false;
       }
       return true;
-    });
+    };
+    const base = S.items.filter(matchBase);
     const counts = new Map();
     for (const it of base) counts.set(it.collection_slug, (counts.get(it.collection_slug) || 0) + 1);
     const pc = $('#panel-count');
@@ -527,10 +530,42 @@
     if (sortEl) sortEl.value = f.sort;
     const searchEl = $('#search');
     if (searchEl && document.activeElement !== searchEl) searchEl.value = f.q;
-    let html = '<button class="coll-item all ' + (f.collection === 'all' ? 'on' : '') + '" data-slug="all"><span>All works</span><span class="n">' + base.length + '</span></button>';
+
+    // Thumbnails for the current filter set (respects collection too)
+    const results = sortList(f.collection === 'all' ? base : base.filter((it) => it.collection_slug === f.collection), f.sort);
+    const idxSig = [f.platform, f.collection, f.sale ? 1 : 0, q, f.sort].join('|');
+    if (S.idxSig !== idxSig) { S.idxSig = idxSig; S.idxLimit = IDX_PAGE; }
+    const limit = Math.min(results.length, S.idxLimit || IDX_PAGE);
+    const resEl = $('#idx-results');
+    if (resEl) {
+      resEl.innerHTML = results.slice(0, limit).map((it) => {
+        const thumb = (it.image && (it.image.thumb || it.image.detail)) || '';
+        return '<button class="idx-thumb" type="button" data-uid="' + esc(it.uid) + '" title="' + esc(it.name) + '" aria-label="' + esc(it.name) + '">' +
+          (thumb ? '<img src="' + esc(thumb) + '" alt="' + esc(it.name) + '" loading="lazy" decoding="async">' : '') + '</button>';
+      }).join('');
+    }
+    const rc = $('#idx-results-count');
+    if (rc) rc.textContent = results.length + ' work' + (results.length === 1 ? '' : 's');
+    const more = $('#idx-more');
+    if (more) {
+      const rest = results.length - limit;
+      more.hidden = rest <= 0;
+      if (rest > 0) more.textContent = 'Show ' + Math.min(IDX_PAGE, rest) + ' more (' + rest + ' left)';
+    }
+
+    const filtered = q || f.platform !== 'all' || f.sale;
+    const hint = $('#coll-hint');
+    if (hint) hint.textContent = filtered ? 'applicable / total' : '';
+    const fmtN = (n, total) => (filtered && total != null && n !== total)
+      ? n + '<span class="tot">/' + total + '</span>'
+      : String(n);
+    const totalWorks = S.items.length;
+    let html = '<button class="coll-item all ' + (f.collection === 'all' ? 'on' : '') + '" data-slug="all"><span>All works</span><span class="n">' +
+      fmtN(base.length, totalWorks) + '</span></button>';
     for (const c of m.collections || []) {
       const n = counts.get(c.slug) || 0;
-      html += '<button class="coll-item ' + (f.collection === c.slug ? 'on' : '') + (n === 0 ? ' zero' : '') + '" data-slug="' + esc(c.slug) + '"><span>' + esc(c.name) + '</span><span class="n">' + n + '</span></button>';
+      html += '<button class="coll-item ' + (f.collection === c.slug ? 'on' : '') + (n === 0 ? ' zero' : '') + '" data-slug="' + esc(c.slug) + '"><span>' + esc(c.name) + '</span><span class="n">' +
+        fmtN(n, c.count) + '</span></button>';
     }
     const grid = $('#coll-grid');
     if (grid) grid.innerHTML = html;
@@ -557,6 +592,7 @@
     const links = (a.links || []).map((l) => '<a href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.label) + ' ↗</a>').join('');
     const paras = (a.paragraphs || []).map((p) => '<p>' + esc(p) + '</p>').join('');
     aboutEl.innerHTML =
+      '<button class="ab-close" id="ab-close" aria-label="Close About">×</button>' +
       '<div class="ab-inner">' +
         '<div class="ab-kicker">' + esc(a.title || 'About') + (a.handle ? ' · @' + esc(a.handle) : '') + '</div>' +
         '<h1 class="ab-name">' + esc(a.name || 'Janis') + '</h1>' +
@@ -568,6 +604,8 @@
           (a.editable ? '<a href="/admin">Edit content</a>' : '') +
         '</div>' +
       '</div>';
+    const abClose = $('#ab-close', aboutEl);
+    if (abClose) abClose.addEventListener('click', (e) => { e.stopPropagation(); closeOpen(); });
   }
 
   function openAbout() {
@@ -883,6 +921,38 @@
     const allowed = (!!tezAddr && tezList.includes(tezAddr)) || (!!evmAddr && evmList.includes(evmAddr));
     btn.hidden = !allowed;
     btn.title = allowed ? 'Open the content manager' : '';
+  }
+
+  // Admin link: if the connected wallet is an admin and we do not have a
+  // session yet, sign the one-time login message right here so /admin opens
+  // already unlocked (no second connect/sign-in step on the admin page).
+  async function onAdminClick(e) {
+    const cfg = S.adminConfig || {};
+    if (cfg.backend !== 'storyblok' || !cfg.editing || cfg.authed) return;
+    const tez = S.wallet && S.wallet.tez && S.wallet.tez.address;
+    if (!tez || !(cfg.tezos || []).includes(tez)) return;
+    if (!window.JanisWallet || typeof window.JanisWallet.signAdminPayload !== 'function') return;
+    e.preventDefault();
+    const btn = $('#btn-admin');
+    const prev = btn.textContent;
+    btn.textContent = 'Signing…';
+    btn.style.pointerEvents = 'none';
+    try {
+      const ch = await fetchJSON('/api/admin/nonce', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address: tez }),
+      });
+      const signed = await window.JanisWallet.signAdminPayload(ch.payload);
+      await fetchJSON('/api/admin/session', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ address: tez, challenge: ch.challenge, signature: signed.signature, publicKey: signed.publicKey || null }),
+      });
+      location.href = '/admin';
+    } catch (err) {
+      btn.textContent = prev;
+      btn.style.pointerEvents = '';
+      location.href = '/admin';
+    }
   }
 
   function updateWalletUI() {
@@ -1207,6 +1277,8 @@
     $('#btn-index').addEventListener('click', (e) => { e.stopPropagation(); if (S.panelOpen) closePanel(); else openPanel(); });
     $('#btn-about').addEventListener('click', (e) => { e.stopPropagation(); if (S.aboutOpen) closeOpen(); else openAbout(); });
     $('#btn-wallet').addEventListener('click', onWalletClick);
+    const adminLink = $('#btn-admin');
+    if (adminLink) adminLink.addEventListener('click', onAdminClick);
 
     $('#panel-close').addEventListener('click', closePanel);
     $('#platform-chips').addEventListener('click', (e) => {
@@ -1228,6 +1300,16 @@
       S.filter.collection = (slug === 'all' || S.filter.collection === slug) ? 'all' : slug;
       applyFilter();
       closePanel();
+    });
+    const idxResults = $('#idx-results');
+    if (idxResults) idxResults.addEventListener('click', (e) => {
+      const b = e.target.closest('.idx-thumb'); if (!b || !b.dataset.uid) return;
+      openWork(b.dataset.uid);
+    });
+    const idxMore = $('#idx-more');
+    if (idxMore) idxMore.addEventListener('click', () => {
+      S.idxLimit = (S.idxLimit || IDX_PAGE) + IDX_PAGE;
+      renderIndexState();
     });
 
     prevBtn.addEventListener('click', (e) => { e.stopPropagation(); step(-1); });
