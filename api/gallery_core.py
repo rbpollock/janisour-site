@@ -841,8 +841,8 @@ def share_meta_html(meta):
 
 
 def render_index_html(work_uid=None):
-    """index.html with server-injected share metadata for the home page or one work."""
-    with open(os.path.join(BASE, "index.html"), "r", encoding="utf-8") as fh:
+    """Page template with server-injected share metadata for the home page or one work."""
+    with open(os.path.join(BASE, "page.html"), "r", encoding="utf-8") as fh:
         doc = fh.read()
     block = share_meta_html(share_meta(work_uid))
     start_marker = "<!-- share:start -->"

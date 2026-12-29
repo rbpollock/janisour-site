@@ -1,4 +1,4 @@
-"""Vercel Python function: renders index.html with per-work Open Graph / Twitter
+"""Vercel Python function: renders page.html with per-work Open Graph / Twitter
 metadata injected for the requested ?work=<uid> (rewritten from "/" in vercel.json)."""
 import os
 import sys
@@ -21,7 +21,7 @@ class handler(BaseHTTPRequestHandler):
             status = 200
         except Exception:  # noqa: BLE001
             try:
-                with open(os.path.join(core.BASE, "index.html"), "r", encoding="utf-8") as fh:
+                with open(os.path.join(core.BASE, "page.html"), "r", encoding="utf-8") as fh:
                     html_text = fh.read()
             except Exception:
                 html_text = "<!doctype html><title>Janis — photographs</title>"

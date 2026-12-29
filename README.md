@@ -122,7 +122,7 @@ Wallet bundle gotchas:
 - **Mobile / WalletConnect.** Without a Reown project id Beacon uses its
   built-in demo project id (works for testing, but logs a ToS warning and
   WalletConnect pairing may be rate-limited). Set
-  `window.JANIS_WALLETCONNECT_PROJECT_ID = "…"` in `index.html` before
+  `window.JANIS_WALLETCONNECT_PROJECT_ID = "…"` in `page.html` before
   `app.js` and the bundle passes `walletConnectOptions: { projectId }` to
   BeaconWallet. Extension + Matrix wallets (Kukai web, Umami web) work without it.
 
@@ -259,7 +259,7 @@ signature, set cookie), `POST /api/admin/logout`.
   `python3 scripts/og_images.py`; add `--force` to regenerate, also rewrites
   `og.jpg`). Re-run it after `scripts/catalog.py` finds new works.
 - `GET /` is rewritten to the Python function `api/page.py`, which injects
-  per-request Open Graph / Twitter / JSON-LD metadata into `index.html`
+  per-request Open Graph / Twitter / JSON-LD metadata into `page.html` (the page template, served at `/`)
   between the `<!-- share:start -->` / `<!-- share:end -->` markers:
   home meta for `/`, and for `/?work=<uid>` the work's title, description,
   canonical URL and its card `data/og/<uid>.jpg` (`og:type article` +
@@ -268,8 +268,9 @@ signature, set cookie), `POST /api/admin/logout`.
   `document.title` and the og/twitter tags in sync when a work is opened or
   closed in the browser. `SITE_URL` env can override the default
   `https://www.janisour.com` origin used for absolute URLs.
-- The static `index.html` carries default home meta inside the markers, so a
-  direct `/index.html` still previews sensibly.
+- The static `page.html` carries default home meta inside the markers, and
+  `/` has no static `index.html`, so every request to `/` (crawlers included)
+  hits `api/page.py` via the rewrite.
 
 ## API reference
 

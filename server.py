@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Local dev server for the Janisour gallery.
 
-Serves the static wall (index.html), the content admin (/admin) and a JSON API
+Serves the static wall (page.html rendered with share meta), the content admin (/admin) and a JSON API
 backed by gallery_core.py:
 
   GET  /api/catalog        catalogue + editorial organisation
@@ -55,7 +55,7 @@ PORT = int(os.environ.get("PORT", "8771"))
 HOST = os.environ.get("HOST", "127.0.0.1")
 
 CLEAN_URLS = {
-    "/": "index.html",
+    "/": "page.html",
     "/admin": "admin.html",
     "/admin/": "admin.html",
 }
