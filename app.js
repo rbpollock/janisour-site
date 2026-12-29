@@ -743,6 +743,7 @@
           mediaLink +
         '</div>'
       : '';
+    const openIdx = S.filtered.findIndex((x) => x.uid === item.uid);
     detailEl.innerHTML =
       '<button class="d-close" id="d-close" aria-label="Close">×</button>' +
       mediaHtml +
@@ -767,10 +768,19 @@
           '<a class="d-link" href="' + esc(item.url) + '" target="_blank" rel="noopener">View on ' + platformName + ' ↗</a>' +
           '<button class="d-link" id="btn-copy">Copy link</button>' +
         '</div>' +
-      '</div>';
+      '</div>' +
+      (openIdx >= 0 && S.filtered.length > 1
+        ? '<div class="d-mnav">' +
+            '<button class="d-mbtn" id="d-prev" type="button" aria-label="Previous work">←</button>' +
+            '<span class="d-mpos">' + (openIdx + 1) + ' / ' + S.filtered.length + '</span>' +
+            '<button class="d-mbtn" id="d-next" type="button" aria-label="Next work">→</button>' +
+          '</div>'
+        : '');
 
     const q = (sel) => $(sel, detailEl);
     if (q('#d-close')) q('#d-close').onclick = (e) => { e.stopPropagation(); closeOpen(); };
+    if (q('#d-prev')) q('#d-prev').onclick = (e) => { e.stopPropagation(); step(-1); };
+    if (q('#d-next')) q('#d-next').onclick = (e) => { e.stopPropagation(); step(1); };
     if (q('#d-coll')) q('#d-coll').onclick = (e) => {
       e.stopPropagation();
       if (!item.collection_slug) return;
@@ -1439,6 +1449,22 @@
 
     prevBtn.addEventListener('click', (e) => { e.stopPropagation(); step(-1); });
     nextBtn.addEventListener('click', (e) => { e.stopPropagation(); step(1); });
+
+    // swipe left/right on the mobile detail to move between works
+    let tX = 0, tY = 0, tT = 0;
+    detailEl.addEventListener('touchstart', (e) => {
+      if (!isMobile() || !S.openUid || !e.touches || e.touches.length !== 1) return;
+      tX = e.touches[0].clientX; tY = e.touches[0].clientY; tT = Date.now();
+    }, { passive: true });
+    detailEl.addEventListener('touchend', (e) => {
+      if (!isMobile() || !S.openUid || !e.changedTouches || e.changedTouches.length !== 1) return;
+      const dx = e.changedTouches[0].clientX - tX;
+      const dy = e.changedTouches[0].clientY - tY;
+      if (Date.now() - tT > 700 || Math.abs(dx) < 55 || Math.abs(dy) > Math.abs(dx) * 0.7) return;
+      const tgt = e.target && e.target.closest && e.target.closest('video, a, button, input, select, textarea, .d-action, .d-print');
+      if (tgt) return;
+      step(dx < 0 ? 1 : -1);
+    }, { passive: true });
 
     printDialog.addEventListener('click', (e) => { if (e.target === printDialog) printDialog.close(); });
     $('#print-close').addEventListener('click', () => printDialog.close());
