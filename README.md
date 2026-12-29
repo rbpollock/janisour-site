@@ -152,10 +152,16 @@ transient.xyz currently opens their listing page.
   dialog.
 - `GET /api/print/options`, `POST /api/print/quote`, `POST /api/print/order`
   (server recomputes the price; client totals are never trusted).
-- **Studio mode (default):** order is validated and saved to
-  `data/print_orders.json` (or `/tmp` on Vercel) and the customer gets a
-  reference like `JP-20261229-0CJQ4`; the UI and email copy are explicit that
-  no payment was taken because no lab is connected yet.
+- **Studio mode (default):** order is validated and saved and the customer
+  gets a reference like `JP-20261229-0CJQ4`; the UI copy is explicit that no
+  payment was taken because no lab is connected yet. Storage: when Storyblok
+  is configured, orders are appended to the **draft** story `print-orders`
+  (content type `print_orders`, field `orders_json`) via the Management API —
+  kept unpublished because it holds customer names/emails/addresses, so it is
+  never served by the public Content API. Without Storyblok (local dev) they
+  go to `data/print_orders.json` (`/tmp` fallback on Vercel, ephemeral).
+  `GET /api/print/orders` returns the latest 50 orders, and **requires an admin
+  session cookie** when backed by Storyblok.
 - **Live Prodigi mode:** set
   - `PRINT_PROVIDER=prodigi`
   - `PRODIGI_API_KEY=...`
@@ -167,7 +173,8 @@ transient.xyz currently opens their listing page.
   order record and shown to the customer. Verify the SKUs in your Prodigi
   dashboard and adjust `prodigi_sku` in `data/print_products.json`.
 
-Recent requests are visible in `/admin` → **Print**.
+Recent orders are visible in `/admin` → **Print** (sign in with an admin
+wallet first; the list is read server-side with the Management API token).
 
 ## Content management — Storyblok
 
@@ -182,9 +189,21 @@ it through the Storyblok Content API.
   (`slug | Display name` per line), `hidden_collections` (one slug per line),
   `default_platform` (`all` / `objkt` / `transient`), `default_collection`
   (slug or `all`), `default_sort` (`newest` / `oldest` / `az` / `price_asc` /
-  `price_desc`), `default_sale` (boolean), and the admin wallet list
-  `admin_tezos` / `admin_ethereum` (one address per line). Applied
-  server-side in `gallery_core.get_catalog()` / `get_admin_config()`.
+  `price_desc`), `default_sale` (boolean), `hidden_works` (one work uid per
+  line — managed from the detail view’s **Hide from site** link, which is
+  shown only to a signed-in admin and asks for confirmation), and the admin
+  wallet list `admin_tezos` / `admin_ethereum` (one address per line).
+  Applied server-side in `gallery_core.get_catalog()` /
+  `get_admin_config()`; hidden works are dropped from the catalogue, counts,
+  quotes/orders and share meta.
+- **Hiding / restoring works:** `POST /api/organization` with
+  `{"action":"hide_work","uid":"…"}` or `{"action":"unhide_work","uid":"…"}`
+  (admin session required) updates `hidden_works` in the `organisation`
+  story. Hidden works are listed in `/admin` → **Organisation** → *Hidden
+  works* with a **Show again** button.
+- **Print orders story:** `print-orders` (content type `print_orders`,
+  `orders_json` textarea holding the order array). Created automatically on
+  the first order (or by `scripts/storyblok_setup.py`); leave it unpublished.
 - The artwork catalogue itself is not in Storyblok — `data/catalog.json` is
   generated from objkt.com + transient.xyz by `scripts/catalog.py`.
 

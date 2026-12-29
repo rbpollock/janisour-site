@@ -232,6 +232,7 @@ def _sb_map_org(story):
         "source": "storyblok",
         "admin_tezos": _sb_lines(c.get("admin_tezos")),
         "admin_ethereum": [a.lower() for a in _sb_lines(c.get("admin_ethereum"))],
+        "hidden_works": _sb_lines(c.get("hidden_works")),
     }
 
 
@@ -249,12 +250,14 @@ def get_organization():
             org.setdefault("collection_order", [])
             org.setdefault("collection_renames", {})
             org.setdefault("hidden_collections", [])
+            org.setdefault("hidden_works", [])
             org.setdefault("default_filter", {"platform": "all", "collection": "all", "sale": False, "sort": "newest"})
             return org
     org = _read_json(ORG_PATH, {}) or {}
     org.setdefault("collection_order", [])
     org.setdefault("collection_renames", {})
     org.setdefault("hidden_collections", [])
+    org.setdefault("hidden_works", [])
     org.setdefault("default_filter", {"platform": "all", "collection": "all", "sale": False, "sort": "newest"})
     org.setdefault("source", "local")
     return org
@@ -268,18 +271,24 @@ def get_catalog():
     else:
         org = _cached_json(ORG_PATH, "org", get_organization)
     hidden = set(org.get("hidden_collections") or [])
+    hidden_works = set(org.get("hidden_works") or [])
     renames = org.get("collection_renames") or {}
     order = org.get("collection_order") or []
 
     items = []
     for it in base.get("items", []):
         slug = it.get("collection_slug")
-        if slug in hidden:
+        if slug in hidden or it.get("uid") in hidden_works:
             continue
         if slug in renames and renames[slug]:
             it = dict(it)
             it["collection"] = renames[slug]
         items.append(it)
+
+    counts_by_slug = {}
+    for it in items:
+        cs = it.get("collection_slug")
+        counts_by_slug[cs] = counts_by_slug.get(cs, 0) + 1
 
     meta = dict(base.get("meta") or {})
     cols = []
@@ -290,6 +299,7 @@ def get_catalog():
         c = dict(c)
         if slug in renames and renames[slug]:
             c["name"] = renames[slug]
+        c["count"] = counts_by_slug.get(slug, 0)
         cols.append(c)
     # editorial order first, the rest by count
     idx = {slug: i for i, slug in enumerate(order)}
@@ -306,12 +316,19 @@ def get_catalog():
         "collection_order": order,
         "collection_renames": renames,
         "hidden_collections": sorted(hidden),
+        "hidden_works": sorted(hidden_works),
         "default_filter": org.get("default_filter") or {},
     }
     return {"meta": meta, "items": items}
 
 
 def find_item(uid):
+    try:
+        hidden = set((get_organization() or {}).get("hidden_works") or [])
+    except Exception:
+        hidden = set()
+    if uid in hidden:
+        return None
     for it in _cached_json(CATALOG_PATH, "catalog_base", _load_catalog_base).get("items", []):
         if it.get("uid") == uid:
             return it
@@ -914,6 +931,62 @@ def _sb_mapi_save_story(story, content, publish=True):
             raise RuntimeError(_mapi_error(p_data, p_status))
 
 
+def _sb_mapi_create_story(name, slug, content):
+    status, data = _mapi_call("POST", "/stories", {"story": {"name": name, "slug": slug, "content": content}})
+    if status not in (200, 201) or not isinstance(data, dict) or not isinstance(data.get("story"), dict):
+        raise RuntimeError(_mapi_error(data, status))
+    return data["story"]
+
+
+PRINT_ORDERS_SLUG = "print-orders"
+
+
+def _sb_print_orders_story():
+    """The draft Storyblok story holding print orders (contains customer PII → never published)."""
+    try:
+        return _sb_mapi_find_story(PRINT_ORDERS_SLUG)
+    except RuntimeError as exc:
+        if "was not found" not in str(exc):
+            raise
+    story = _sb_mapi_create_story("Print orders", PRINT_ORDERS_SLUG,
+                                  {"component": "print_orders", "orders_json": "[]"})
+    if not story.get("id"):
+        raise RuntimeError("Could not create the print-orders story in Storyblok.")
+    return story
+
+
+def _storyblok_read_print_orders(story):
+    content = (story or {}).get("content") or {}
+    raw = content.get("orders_json") or "[]"
+    try:
+        orders = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        orders = []
+    return orders if isinstance(orders, list) else []
+
+
+def _storyblok_list_print_orders():
+    try:
+        story = _sb_mapi_find_story(PRINT_ORDERS_SLUG)
+    except RuntimeError as exc:
+        if "was not found" in str(exc):
+            return []
+        raise
+    return _storyblok_read_print_orders(story)
+
+
+def _storyblok_append_print_order(order):
+    story = _sb_print_orders_story()
+    content = copy.deepcopy(story.get("content") or {})
+    orders = _storyblok_read_print_orders(story)
+    orders.append(order)
+    orders = orders[-PRINT_ORDERS_MAX:]
+    content["component"] = "print_orders"
+    content["orders_json"] = json.dumps(orders, ensure_ascii=False)
+    # publish=False: keep the customer's name/email/address out of the public CDN
+    _sb_mapi_save_story(story, content, publish=False)
+
+
 def _storyblok_save_about(payload):
     slug = os.environ.get("STORYBLOK_ABOUT_SLUG", "about")
     story = _sb_mapi_find_story(slug)
@@ -987,6 +1060,9 @@ def _storyblok_save_organization(payload):
         org["collection_order"] = order
     if "hidden_collections" in payload and isinstance(payload["hidden_collections"], list):
         org["hidden_collections"] = [s for s in payload["hidden_collections"] if isinstance(s, str) and s in all_slugs]
+    if "hidden_works" in payload and isinstance(payload["hidden_works"], list):
+        all_uids = {it.get("uid") for it in (_read_json(CATALOG_PATH, {}).get("items") or []) if it.get("uid")}
+        org["hidden_works"] = list(dict.fromkeys(w for w in payload["hidden_works"] if isinstance(w, str) and w in all_uids))
     if "collection_renames" in payload and isinstance(payload["collection_renames"], dict):
         org["collection_renames"] = {
             k: str(v).strip()[:80] for k, v in payload["collection_renames"].items()
@@ -1006,6 +1082,7 @@ def _storyblok_save_organization(payload):
     content["collection_order"] = "\n".join(org.get("collection_order") or [])
     content["collection_renames"] = "\n".join("%s | %s" % (k, v) for k, v in (org.get("collection_renames") or {}).items())
     content["hidden_collections"] = "\n".join(org.get("hidden_collections") or [])
+    content["hidden_works"] = "\n".join(org.get("hidden_works") or [])
     df = org.get("default_filter") or {}
     content["default_platform"] = df.get("platform") or "all"
     content["default_collection"] = df.get("collection") or "all"
@@ -1116,6 +1193,24 @@ def save_about(payload, session=None):
     return True, get_about()
 
 
+def _apply_work_visibility(action, uid):
+    """Return (ok, updated hidden_works list | error message) for hide_work / unhide_work."""
+    uid = str(uid or "").strip()
+    if not uid:
+        return False, "Missing artwork id."
+    org = get_organization()
+    hidden = [x for x in (org.get("hidden_works") or []) if isinstance(x, str)]
+    if action == "hide_work":
+        valid = {it.get("uid") for it in (_read_json(CATALOG_PATH, {}).get("items") or [])}
+        if uid not in valid:
+            return False, "Unknown artwork."
+        if uid not in hidden:
+            hidden.append(uid)
+    else:
+        hidden = [x for x in hidden if x != uid]
+    return True, hidden
+
+
 def save_organization(payload, session=None):
     if not isinstance(payload, dict):
         return False, "Expected a JSON object."
@@ -1127,12 +1222,28 @@ def save_organization(payload, session=None):
             return False, "Sign in with your admin wallet to edit content."
         if session.get("sub") not in get_admin_config().get("tezos", []):
             return False, "This wallet is no longer on the admin allowlist."
+        if payload.get("action") in ("hide_work", "unhide_work"):
+            ok, hid = _apply_work_visibility(payload.get("action"), payload.get("uid"))
+            if not ok:
+                return False, hid
+            payload = {"hidden_works": hid}
         try:
             return _storyblok_save_organization(payload)
         except Exception as exc:  # noqa: BLE001
             return False, str(exc)[:300]
     if source == "readonly":
         return False, "This deployment is read-only. Set STORYBLOK_TOKEN to manage content in Storyblok."
+    if payload.get("action") in ("hide_work", "unhide_work"):
+        ok, hid = _apply_work_visibility(payload.get("action"), payload.get("uid"))
+        if not ok:
+            return False, hid
+        org = get_organization()
+        org["hidden_works"] = hid
+        org["updated_at"] = now_iso()
+        _write_json(ORG_PATH, org)
+        with _LOCK:
+            _CACHE.pop("org", None)
+        return True, get_organization()
     base = get_catalog()
     valid_slugs = {c["slug"] for c in base["meta"]["collections"]}
     all_slugs = {c["slug"] for c in (_read_json(CATALOG_PATH, {}).get("meta", {}).get("collections") or [])}
@@ -1146,6 +1257,9 @@ def save_organization(payload, session=None):
         org["collection_order"] = order
     if "hidden_collections" in payload and isinstance(payload["hidden_collections"], list):
         org["hidden_collections"] = [s for s in payload["hidden_collections"] if isinstance(s, str) and s in all_slugs]
+    if "hidden_works" in payload and isinstance(payload["hidden_works"], list):
+        all_uids = {it.get("uid") for it in (_read_json(CATALOG_PATH, {}).get("items") or []) if it.get("uid")}
+        org["hidden_works"] = list(dict.fromkeys(w for w in payload["hidden_works"] if isinstance(w, str) and w in all_uids))
     if "collection_renames" in payload and isinstance(payload["collection_renames"], dict):
         org["collection_renames"] = {
             k: str(v).strip()[:80] for k, v in payload["collection_renames"].items()
@@ -1337,16 +1451,30 @@ def order_print(payload):
         order["mode"] = "prodigi"
         order["status"] = "submitted_to_provider"
         order["provider_order_id"] = provider_id
-    # persist (append) locally / in /tmp on Vercel
-    try:
-        existing = _read_json(PRINT_ORDERS_PATH, []) or []
-        if not isinstance(existing, list):
-            existing = []
-        existing.append(order)
-        existing = existing[-PRINT_ORDERS_MAX:]
-        _write_json(PRINT_ORDERS_PATH, existing)
-    except Exception as exc:  # pragma: no cover
-        order["persist_error"] = str(exc)[:200]
+    # persist: Storyblok draft story when configured; otherwise local JSON (/tmp on Vercel)
+    persisted = False
+    persist_errors = []
+    if content_source() == "storyblok" and _management_token():
+        try:
+            _storyblok_append_print_order(order)
+            order["storage"] = "storyblok"
+            persisted = True
+        except Exception as exc:  # noqa: BLE001
+            persist_errors.append(str(exc)[:180])
+    if not persisted and (not IS_VERCEL or content_source() != "storyblok"):
+        try:
+            existing = _read_json(PRINT_ORDERS_PATH, []) or []
+            if not isinstance(existing, list):
+                existing = []
+            existing.append(order)
+            existing = existing[-PRINT_ORDERS_MAX:]
+            _write_json(PRINT_ORDERS_PATH, existing)
+            order["storage"] = "file"
+            persisted = True
+        except Exception as exc:  # noqa: BLE001
+            persist_errors.append(str(exc)[:180])
+    if persist_errors:
+        order["persist_error"] = "; ".join(persist_errors)[:240]
     if order["mode"] == "prodigi":
         message = ("Order placed with our print partner. Reference %s — keep it for any questions."
                    % order["order_id"])
@@ -1361,14 +1489,33 @@ def order_print(payload):
         "provider_order_id": order["provider_order_id"],
         "total": order["total"],
         "currency": order["currency"],
+        "storage": order.get("storage"),
+        "persist_error": order.get("persist_error"),
         "message": message,
     }
 
 
-def list_print_orders():
+def list_print_orders(cookie_header=None):
+    """Recent print orders for the admin Print tab.
+
+    With Storyblok configured they live in the draft `print-orders` story and are
+    only returned to an admin with a valid wallet-signed session cookie (the
+    orders contain customer PII). Local dev reads data/print_orders.json.
+    """
+    if content_source() == "storyblok" and _management_token():
+        session = get_admin_session(cookie_header)
+        if (not session or session.get("purpose") != "session"
+                or session.get("sub") not in get_admin_config().get("tezos", [])):
+            return {"ok": False, "auth_required": True, "orders": [],
+                    "error": "Sign in with your admin wallet to view print orders."}
+        try:
+            orders = _storyblok_list_print_orders()
+            return {"ok": True, "orders": list(reversed(orders))[:50], "storage": "storyblok"}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "orders": [], "error": str(exc)[:240]}
     if IS_VERCEL:
-        return []
-    return list(reversed(_read_json(PRINT_ORDERS_PATH, []) or []))[:50]
+        return {"ok": True, "orders": [], "storage": "none"}
+    return {"ok": True, "orders": list(reversed(_read_json(PRINT_ORDERS_PATH, []) or []))[:50], "storage": "file"}
 
 
 # ---------------------------------------------------------------- refresh job

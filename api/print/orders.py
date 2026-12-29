@@ -39,4 +39,6 @@ class handler(BaseHTTPRequestHandler):
 
 
     def do_GET(self):
-        _send(self, 200, {"orders": core.list_print_orders()})
+        res = core.list_print_orders(self.headers.get("Cookie"))
+        status = 200 if res.get("ok") else (401 if res.get("auth_required") else 500)
+        _send(self, status, res)

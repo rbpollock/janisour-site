@@ -346,8 +346,10 @@
       renames: Object.assign({}, org.collection_renames || {}),
       adminTezos: (org.admin_tezos || []).slice(),
       adminEth: (org.admin_ethereum || []).slice(),
+      hiddenWorks: (org.hidden_works || []).slice(),
     };
     renderCollRows();
+    renderHiddenWorks();
 
     const df = org.default_filter || {};
     $('#df-platform').value = df.platform || 'all';
@@ -358,6 +360,30 @@
     sel.value = df.collection || 'all';
     if (!sel.value) sel.value = 'all';
     renderAdminChips();
+  }
+
+  function renderHiddenWorks() {
+    const el = $('#hidden-works');
+    if (!el || !orgState) return;
+    const list = orgState.hiddenWorks || [];
+    if (!list.length) {
+      el.innerHTML = '<p class="adm-note" style="margin:0">No hidden works. Use “Hide from site” on a work’s detail view to hide it.</p>';
+      return;
+    }
+    el.innerHTML = list.map((uid) =>
+      '<div class="adm-hw-row"><span class="adm-slug" style="padding:0">' + esc(uid) + '</span>' +
+      '<button type="button" class="adm-btn alt" data-show-uid="' + esc(uid) + '">Show again</button></div>').join('');
+    el.querySelectorAll('button[data-show-uid]').forEach((b) => b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        await postJSON('/api/organization', { action: 'unhide_work', uid: b.dataset.showUid });
+        await loadOrganisation();
+        setStatus($('#org-status'), 'Work shown again', 'ok');
+      } catch (err) {
+        setStatus($('#org-status'), String((err && err.message) || err), 'err');
+        b.disabled = false;
+      }
+    }));
   }
 
   function renderAdminChips() {
@@ -490,7 +516,7 @@
     try {
       const [opts, orders, health] = await Promise.all([
         api('/api/print/options'),
-        api('/api/print/orders').catch(() => ({ orders: [] })),
+        api('/api/print/orders').catch((e) => ({ ok: false, orders: [], error: String((e && e.message) || e), auth_required: /sign in/i.test(String((e && e.message) || '')) })),
         api('/api/health').catch(() => ({})),
       ]);
       const list = orders.orders || [];
@@ -510,8 +536,12 @@
       html += '<p class="adm-note">Shipping: ' + (opts.countries || []).map((c) => esc(c.code) + ' $' + esc(c.shipping)).join(' · ') + '. Edit prices, sizes, countries and SKUs in <code>data/print_products.json</code>.</p>';
       $('#print-sheet').innerHTML = html;
 
-      if (!list.length) {
-        $('#print-orders').innerHTML = '<p class="adm-note" style="margin:0">No print requests yet. They appear here when someone completes the print order dialog on the site.</p>';
+      if (orders.ok === false) {
+        $('#print-orders').innerHTML = '<p class="adm-note" style="margin:0">' + (orders.auth_required
+          ? 'Sign in with an admin wallet above to view print orders saved in Storyblok.'
+          : 'Print orders could not be loaded: ' + esc(orders.error || 'unknown error')) + '</p>';
+      } else if (!list.length) {
+        $('#print-orders').innerHTML = '<p class="adm-note" style="margin:0">No print requests yet. They appear here when someone completes the print order dialog on the site' + (orders.storage === 'storyblok' ? ' (saved in the Storyblok draft story <code>print-orders</code>).' : '.') + '</p>';
       } else {
         let rows = '<table class="adm-table"><thead><tr><th>Reference</th><th>Artwork</th><th>Spec</th><th>Ship to</th><th>Total</th><th>Mode</th><th>When</th></tr></thead><tbody>';
         list.forEach((o) => {

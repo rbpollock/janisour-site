@@ -701,6 +701,12 @@
   }
 
   // ------------------------------------------------------------------ detail
+  function canHideWorks() {
+    const c = S.adminConfig || {};
+    if (c.backend === 'local') return c.writable !== false;
+    return c.backend === 'storyblok' && !!c.editing && !!c.authed;
+  }
+
   function renderDetail(item) {
     const img = item.image || {};
     const Ls = item.listing;
@@ -767,6 +773,7 @@
         '<div class="d-foot">' +
           '<a class="d-link" href="' + esc(item.url) + '" target="_blank" rel="noopener">View on ' + platformName + ' ↗</a>' +
           '<button class="d-link" id="btn-copy">Copy link</button>' +
+          (canHideWorks() ? '<button class="d-link d-hide" id="btn-hide-work" type="button">Hide from site</button>' : '') +
         '</div>' +
       '</div>' +
       (openIdx >= 0 && S.filtered.length > 1
@@ -781,6 +788,39 @@
     if (q('#d-close')) q('#d-close').onclick = (e) => { e.stopPropagation(); closeOpen(); };
     if (q('#d-prev')) q('#d-prev').onclick = (e) => { e.stopPropagation(); step(-1); };
     if (q('#d-next')) q('#d-next').onclick = (e) => { e.stopPropagation(); step(1); };
+    if (q('#btn-hide-work')) {
+      let hideArmed = false, hideTimer = null;
+      const hb = q('#btn-hide-work');
+      hb.onclick = async (e) => {
+        e.stopPropagation();
+        if (!hideArmed) {
+          hideArmed = true; hb.textContent = 'Confirm hide?'; hb.classList.add('armed');
+          hideTimer = setTimeout(() => {
+            hideArmed = false; hb.textContent = 'Hide from site'; hb.classList.remove('armed');
+          }, 4000);
+          return;
+        }
+        clearTimeout(hideTimer);
+        hideArmed = false; hb.disabled = true; hb.textContent = 'Hiding…';
+        try {
+          const r = await fetch('/api/organization', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'hide_work', uid: item.uid }),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+          toast('Hidden from the site');
+          const params = new URLSearchParams(location.search);
+          params.delete('work');
+          const qs = params.toString();
+          setTimeout(() => { location.href = location.pathname + (qs ? '?' + qs : ''); }, 500);
+        } catch (err) {
+          hb.disabled = false; hb.textContent = 'Hide from site'; hb.classList.remove('armed');
+          toast(((err && err.message) || 'Could not hide this work').slice(0, 140));
+        }
+      };
+    }
     if (q('#d-coll')) q('#d-coll').onclick = (e) => {
       e.stopPropagation();
       if (!item.collection_slug) return;

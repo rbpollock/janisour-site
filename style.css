@@ -217,6 +217,9 @@ a { color: inherit; }
 .d-status.err { color: #ffb4a8; opacity: 1; }
 .d-status.ok { color: #b9f2c6; opacity: 1; }
 .d-print { display: flex; flex-direction: column; gap: 8px; }
+.d-hide { color: #ffb0a3; opacity: 0.85; }
+.d-hide:hover { color: #fff; opacity: 1; }
+.d-hide.armed { color: #fff; background: #a81c1c; padding: 4px 9px; opacity: 1; }
 .d-mnav { display: none; }
 .d-mbtn { width: 46px; height: 40px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid rgba(255, 255, 255, 0.3); font-size: 18px; line-height: 1; color: #f4f4f4; background: rgba(255, 255, 255, 0.04); }
 .d-mbtn:active { background: #f4f4f4; color: #111; }

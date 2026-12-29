@@ -203,7 +203,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/print/options":
                 return self._json(core.get_print_options())
             if path == "/api/print/orders":
-                return self._json({"orders": core.list_print_orders()})
+                res = core.list_print_orders(self.headers.get("Cookie"))
+                status = 200 if res.get("ok") else (401 if res.get("auth_required") else 500)
+                return self._json(res, status=status)
             if path == "/api/refresh":
                 return self._json(core.refresh_status())
             if path == "/api/health":

@@ -110,6 +110,11 @@ ORG_SCHEMA = {
     "default_sale": {"type": "boolean", "pos": 6, "display_name": "For sale only by default"},
     "admin_tezos": {"type": "textarea", "pos": 7, "display_name": "Admin wallets — Tezos (one tz… per line)"},
     "admin_ethereum": {"type": "textarea", "pos": 8, "display_name": "Admin wallets — Ethereum (one 0x… per line)"},
+    "hidden_works": {"type": "textarea", "pos": 9, "display_name": "Hidden works (one uid per line — managed by the site)"},
+}
+
+PRINT_ORDERS_SCHEMA = {
+    "orders_json": {"type": "textarea", "pos": 0, "display_name": "Print orders (JSON — managed by the site; keep this story unpublished)"},
 }
 
 LINK_SCHEMA = {
@@ -121,6 +126,7 @@ COMPONENTS = [
     {"name": "social_link", "display_name": "Social link", "is_root": False, "is_nestable": True, "schema": LINK_SCHEMA},
     {"name": "about", "display_name": "About", "is_root": True, "is_nestable": False, "schema": ABOUT_SCHEMA},
     {"name": "organisation", "display_name": "Organisation", "is_root": True, "is_nestable": False, "schema": ORG_SCHEMA},
+    {"name": "print_orders", "display_name": "Print orders", "is_root": True, "is_nestable": False, "schema": PRINT_ORDERS_SCHEMA},
 ]
 
 
@@ -166,6 +172,7 @@ def seed_org_content():
         "default_sale": bool(df.get("sale")),
         "admin_tezos": "\n".join(admins.get("tezos") or []),
         "admin_ethereum": "\n".join(admins.get("ethereum") or []),
+        "hidden_works": "\n".join(org.get("hidden_works") or []),
     }
 
 
