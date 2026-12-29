@@ -3,7 +3,22 @@
   "cleanUrls": true,
   "trailingSlash": false,
   "rewrites": [
-    { "source": "/admin", "destination": "/admin.html" }
+    {
+      "source": "/admin",
+      "destination": "/admin.html"
+    },
+    {
+      "source": "/api/admin/nonce",
+      "destination": "/api/admin/auth?action=nonce"
+    },
+    {
+      "source": "/api/admin/session",
+      "destination": "/api/admin/auth?action=session"
+    },
+    {
+      "source": "/api/admin/logout",
+      "destination": "/api/admin/auth?action=logout"
+    }
   ],
   "functions": {
     "api/**/*.py": {
