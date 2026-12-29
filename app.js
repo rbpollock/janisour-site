@@ -176,16 +176,33 @@
     const inCollection = S.filter && S.filter.collection !== 'all';
     if (!works.length) return inCollection ? [aboutCell, allCell] : [aboutCell];
     if (inCollection) return [aboutCell, allCell, ...works];
-    const out = [aboutCell];
-    const placed = new Set();
+    // Collection blocks are spread evenly through the works instead of sitting
+    // before each collection's first work (large collections start early in the
+    // shuffle, which bunched most blocks near the top).
+    const present = new Set();
     for (const w of works) {
       const slug = w.item && w.item.collection_slug;
-      const cc = slug && collCells.get(slug);
-      if (cc && !placed.has(slug) && (cc.count || 0) > 0) {
-        placed.add(slug);
-        out.push(cc);
-      }
-      out.push(w);
+      if (slug && collCells.has(slug)) present.add(slug);
+    }
+    const ordered = ((S.meta && S.meta.collections) || []).map((c) => c.slug).filter((slug) => present.has(slug));
+    for (const slug of present) if (ordered.indexOf(slug) < 0) ordered.push(slug);
+    const blocks = ordered.map((slug) => collCells.get(slug)).filter((cc) => cc && (cc.count || 0) > 0);
+    const total = works.length + blocks.length;
+    const out = [aboutCell];
+    if (!blocks.length) { out.push(...works); return out; }
+    const slotSet = new Set();
+    for (let k = 0; k < blocks.length; k++) {
+      let p = Math.round(((k + 0.5) * total) / blocks.length);
+      p = Math.max(1, Math.min(total, p));
+      while (slotSet.has(p)) p = p < total ? p + 1 : 1;
+      slotSet.add(p);
+    }
+    const blockAt = new Map();
+    [...slotSet].sort((a, b) => a - b).forEach((p, i) => blockAt.set(p, blocks[i]));
+    let wi = 0;
+    for (let idx = 1; idx <= total; idx++) {
+      if (blockAt.has(idx)) out.push(blockAt.get(idx));
+      else out.push(works[wi++]);
     }
     return out;
   }
