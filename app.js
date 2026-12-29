@@ -231,6 +231,18 @@
       return;
     }
     emptyEl.hidden = true;
+    if (hlGap && hlGap.active && hlGap.mode === 'desktop' && hlGap.n === list.length) {
+      const reserved = new Set(hlGap.reserved);
+      let si = 0;
+      for (const c of list) {
+        while (reserved.has(si)) si++;
+        const slot = hlGap.slots[si];
+        if (!slot) break;
+        setTarget(c, slot.x, slot.y, slot.w, slot.h);
+        si++;
+      }
+      return;
+    }
     fillRect(0, 0, W, H, list);
     // keep About pinned top-left (first row, first cell) — already first in list
   }
@@ -303,6 +315,24 @@
     const cw = W / cols;
     const padTop = 46;
     const list = activeList();
+    if (hlGap && hlGap.active && hlGap.mode === 'mobile' && hlGap.n === list.length) {
+      for (const c of cells) c.inSet = false;
+      const reserved = new Set(hlGap.reserved);
+      let si = 0;
+      for (const c of list) {
+        while (reserved.has(si)) si++;
+        const slot = hlGap.slots[si];
+        if (!slot) break;
+        c.inSet = true;
+        setTarget(c, slot.x, slot.y, slot.w, slot.h);
+        si++;
+      }
+      for (const c of cells) if (!c.inSet) hideCell(c);
+      wall.style.height = (hlGap.padTop + hlGap.rows * hlGap.cw) + 'px';
+      emptyEl.hidden = true;
+      snapAll();
+      return;
+    }
     for (const c of cells) c.inSet = false;
     list.forEach((c, i) => {
       c.inSet = true;
@@ -316,6 +346,7 @@
   }
 
   function layout(initial) {
+    if (hlVisible && (S.openUid || S.aboutOpen || S.panelOpen)) hideHighlight(true, true);
     measure();
     if (isMobile() && !S.openUid && !S.aboutOpen) {
       layoutMobile();
@@ -540,6 +571,7 @@
   }
 
   function applyFilter(opts = {}) {
+    if (hlVisible) hideHighlight(true, true);
     const f = S.filter;
     const q = f.q.trim().toLowerCase();
     const list = S.items.filter((it) => {
@@ -669,6 +701,7 @@
 
   function openPanel() {
     if (!S.meta) return;
+    if (hlVisible) hideHighlight(true);
     S.panelOpen = true;
     closeWalletMenu();
     renderIndexState();
@@ -1453,15 +1486,16 @@
   }
 
   // --------------------------------------------------------------- highlights
-  // Floating bright block: appears after 30s of inactivity, stays ~20s unless
-  // hovered or clicked, rotates through highlights and slides between random
-  // spots on the grid. Clicking opens the highlight detail sheet.
+  // Floating bright block: appears after 30s of inactivity, takes a multi-cell
+  // rectangle in the grid (works slide aside once to make room), stays ~20s
+  // unless hovered or clicked, then disappears and the grid closes back up.
+  // Next appearance rotates to the next highlight in a new section of the grid.
   const HL_IDLE_MS = 30000;
   const HL_SHOW_MS = 20000;
-  const HL_SLIDE_MS = 4200;
-  let hlIdleTimer = null, hlHideTimer = null, hlSlideTimer = null, hlHideTO = null;
+  let hlIdleTimer = null, hlHideTimer = null, hlHideTO = null;
   let hlVisible = false, hlHovered = false, hlRemain = 0, hlResumeAt = 0;
-  let hlCurrent = null, hlLastSlug = null;
+  let hlCurrent = null, hlIndex = 0, hlLastSection = null;
+  let hlGap = null;
 
   function hlList() { return Array.isArray(S.highlights) ? S.highlights : []; }
   function hlFind(slug) { return hlList().find((h) => h.slug === slug) || null; }
@@ -1486,45 +1520,133 @@
   function hlPickNext() {
     const list = hlList();
     if (!list.length) return null;
-    if (list.length === 1) return list[0];
-    let h = null;
-    for (let i = 0; i < 8; i++) {
-      h = list[Math.floor(Math.random() * list.length)];
-      if (h.slug !== hlLastSlug) break;
-    }
-    return h;
+    if (!(hlIndex >= 0 && hlIndex < list.length)) hlIndex = 0;
+    return list[hlIndex];
   }
-  function hlFindSpot() {
-    const vw = window.innerWidth, vh = window.innerHeight;
-    const rects = [];
-    for (const c of cells) {
-      if (!c || !c.inSet || !c.el || !c.item) continue;
-      const r = c.el.getBoundingClientRect();
-      if (r.width < 8 || r.height < 8) continue;
-      if (r.bottom < 50 || r.top > vh - 30 || r.right < 20 || r.left > vw - 20) continue;
-      const st = window.getComputedStyle(c.el);
-      if (st.visibility === 'hidden' || st.opacity === '0') continue;
-      rects.push(r);
+
+  // Desktop closed-wall layout with a reserved multi-cell rectangle. The grid
+  // is planned for n + reserve slots so all cells still get a spot; cells are
+  // assigned to the remaining slots and the highlight covers the reserved one.
+  function hlComputeGapDesktop(list) {
+    const W = L.W, H = L.H;
+    const n = list.length;
+    if (n < 2 || W <= 0 || H <= 0) return null;
+    const base = planRows(W, H, n);
+    const estCols = Math.max(1, Math.round(n / Math.max(1, base.r)));
+    let spanC = clamp(Math.round(estCols * 0.16), 2, 4);
+    if (estCols <= 3) spanC = Math.max(1, estCols - 1);
+    spanC = Math.max(1, Math.min(spanC, 4));
+    const startSpanR = base.r >= 3 ? 3 : Math.max(1, base.r - 1);
+    let plan = null;
+    // Prefer rows with equal column counts so the block is a clean rectangle
+    // aligned with the grid; fall back to fewer rows if no uniform run exists.
+    for (let tryR = startSpanR; tryR >= 1 && !plan; tryR--) {
+      const total = n + spanC * tryR;
+      const r = planRows(W, H, total).r;
+      if (tryR > r) continue;
+      const k = Math.floor(total / r), rem = total % r;
+      const rowsM = [];
+      for (let i = 0; i < r; i++) rowsM.push(k + Math.floor(((i + 1) * rem) / r) - Math.floor((i * rem) / r));
+      const minRow = (r - tryR >= 1) ? 1 : 0;
+      const uniform = [];
+      for (let r0 = minRow; r0 + tryR <= r; r0++) {
+        const m0 = rowsM[r0];
+        let same = true;
+        for (let i = r0 + 1; i < r0 + tryR; i++) if (rowsM[i] !== m0) { same = false; break; }
+        if (same && m0 >= spanC) uniform.push({ r0, m: m0 });
+      }
+      if (!uniform.length && minRow > 0) {
+        for (let r0 = 0; r0 + tryR <= r; r0++) {
+          const m0 = rowsM[r0];
+          let same = true;
+          for (let i = r0 + 1; i < r0 + tryR; i++) if (rowsM[i] !== m0) { same = false; break; }
+          if (same && m0 >= spanC) uniform.push({ r0, m: m0 });
+        }
+      }
+      if (uniform.length) plan = { spanR: tryR, total, r, rowsM, uniform };
     }
-    if (!rects.length) {
-      const w0 = Math.min(vw - 24, 260), h0 = Math.min(vh - 130, 190);
-      return {
-        x: Math.round(Math.max(10, Math.min(vw - w0 - 10, (vw - w0) / 2 + (Math.random() - 0.5) * 120))),
-        y: Math.round(62 + Math.random() * Math.max(8, vh - h0 - 90)),
-        w: w0, h: h0,
-      };
+    if (!plan) return null;
+    const { spanR, total, r, rowsM, uniform } = plan;
+    const rowH = H / r;
+    const slots = [];
+    const rowStarts = [];
+    let rowStart = 0;
+    for (let i = 0; i < r; i++) {
+      rowStarts.push(rowStart);
+      const m = rowsM[i], cw = W / m;
+      for (let j = 0; j < m; j++) slots.push({ x: j * cw, y: i * rowH, w: cw, h: rowH });
+      rowStart += m;
     }
-    const r = rects[Math.floor(Math.random() * rects.length)];
-    const mobile = isMobile();
-    const spanW = mobile ? 2 : 4, spanH = mobile ? 2 : 3;
-    let w = Math.round(r.width * spanW), h = Math.round(r.height * spanH);
-    w = clamp(w, 220, Math.min(vw - 24, 420));
-    h = clamp(h, mobile ? 170 : 150, Math.min(vh - 110, 300));
-    let x = Math.round(r.left), y = Math.round(r.top);
-    x = clamp(x, 10, Math.max(10, vw - w - 10));
-    y = clamp(y, 58, Math.max(58, vh - h - 10));
-    return { x, y, w, h };
+    let best = null, bestDist = -1;
+    for (let t = 0; t < 80; t++) {
+      const cand = uniform[Math.floor(Math.random() * uniform.length)];
+      const c0 = Math.floor(Math.random() * (cand.m - spanC + 1));
+      if (cand.r0 === 0 && c0 === 0) continue; // keep About top-left
+      const sec = { fx: (c0 + spanC / 2) / cand.m, fy: (cand.r0 + spanR / 2) / r };
+      const d = hlLastSection ? Math.hypot(sec.fx - hlLastSection.fx, sec.fy - hlLastSection.fy) : 1;
+      if (d > bestDist) { bestDist = d; best = { r0: cand.r0, c0, m: cand.m, sec }; }
+      if (d >= 0.5) break;
+    }
+    if (!best) return null;
+    const { r0, c0, m, sec } = best;
+    const cw = W / m;
+    const reserved = [];
+    for (let i = r0; i < r0 + spanR; i++) {
+      for (let j = c0; j < c0 + spanC; j++) reserved.push(rowStarts[i] + j);
+    }
+    const rect = { x: c0 * cw, y: r0 * rowH, w: spanC * cw, h: spanR * rowH };
+    return { active: true, mode: 'desktop', n, total, slots, reserved, rect, section: sec };
   }
+
+  // Mobile flow grid: reserve a 2x2 block in the 3/4 column grid near the
+  // current viewport; the works after it shift down by four slots.
+  function hlComputeGapMobile(list) {
+    const W = L.W;
+    const cols = W < 480 ? 3 : 4;
+    const cw = W / cols;
+    const padTop = 46;
+    const n = list.length;
+    if (n < 2 || cw <= 0) return null;
+    const spanC = 2, spanR = 2;
+    const total = n + spanC * spanR;
+    const rows = Math.ceil(total / cols);
+    const valid = [];
+    for (let r0 = 0; r0 + spanR <= rows; r0++) {
+      if ((r0 + spanR - 1) * cols + spanC - 1 < total) valid.push(r0);
+    }
+    if (!valid.length) return null;
+    const centerRow = Math.max(0, Math.round((window.scrollY + window.innerHeight * 0.45 - padTop) / cw - spanR / 2));
+    let best = null, bestScore = -1e9;
+    for (let t = 0; t < 70; t++) {
+      const r0 = valid[Math.floor(Math.random() * valid.length)];
+      const c0 = Math.floor(Math.random() * (cols - spanC + 1));
+      if (r0 === 0 && c0 === 0) continue;
+      const sec = { fx: (c0 + spanC / 2) / cols, fy: (r0 + spanR / 2) / rows };
+      const dPrev = hlLastSection ? Math.hypot(sec.fx - hlLastSection.fx, sec.fy - hlLastSection.fy) : 1;
+      const distView = Math.abs(r0 - centerRow) / Math.max(1, rows);
+      const score = dPrev - distView * 0.6;
+      if (score > bestScore) { bestScore = score; best = { r0, c0, sec }; }
+    }
+    if (!best) return null;
+    const { r0, c0, sec } = best;
+    const slots = [];
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        slots.push({ x: col * cw, y: padTop + row * cw, w: cw, h: cw });
+      }
+    }
+    const reserved = [];
+    for (let rr = r0; rr < r0 + spanR; rr++) {
+      for (let cc = c0; cc < c0 + spanC; cc++) reserved.push(rr * cols + cc);
+    }
+    const rect = { x: c0 * cw, y: padTop + r0 * cw, w: spanC * cw, h: spanR * cw };
+    return { active: true, mode: 'mobile', n, total, slots, reserved, rect, section: sec, rows, cols, cw, padTop };
+  }
+
+  function hlComputeGap(list) {
+    return isMobile() ? hlComputeGapMobile(list) : hlComputeGapDesktop(list);
+  }
+
   function hlPaint(h) {
     if (!hlBlockEl || !h) return;
     const kick = h.date ? (h.date + ' · Highlight') : 'Highlight';
@@ -1535,29 +1657,33 @@
       '</div>' +
       '<div class="hlb-foot"><span>View</span><span class="hlb-arrow" aria-hidden="true">→</span></div>';
   }
+
   function showHighlight() {
     if (!hlCanShow() || !hlBlockEl) return;
     const h = hlPickNext();
-    const pos = hlFindSpot();
-    if (!h || !pos) { hlScheduleIdle(5000); return; }
-    hlCurrent = h; hlLastSlug = h.slug;
+    const list = activeList();
+    const gap = hlComputeGap(list);
+    if (!h || !gap) { hlScheduleIdle(5000); return; }
+    hlGap = gap;
+    hlCurrent = h;
+    hlLastSection = gap.section;
+    hlIndex = (hlList().indexOf(h) + 1) % Math.max(1, hlList().length);
+    layout(); // reflow once: cells move aside to make room for the block
     hlPaint(h);
+    const pos = gap.rect;
     hlBlockEl.hidden = false;
     hlBlockEl.style.width = pos.w + 'px';
     hlBlockEl.style.height = pos.h + 'px';
     hlVisible = true; hlHovered = false;
     hlBlockEl.style.transition = 'none';
-    hlBlockEl.style.transform = reducedMotion
-      ? 'translate(' + pos.x + 'px,' + pos.y + 'px)'
-      : 'translate(' + (pos.x + 42) + 'px,' + (pos.y + 16) + 'px) scale(.94)';
-    void hlBlockEl.offsetWidth; // reflow so the slide-in animates
+    hlBlockEl.style.transform = 'translate(' + pos.x + 'px,' + pos.y + 'px)' + (reducedMotion ? '' : ' scale(.94)');
+    void hlBlockEl.offsetWidth; // reflow before animating in
     hlBlockEl.style.transition = '';
     hlBlockEl.style.transform = 'translate(' + pos.x + 'px,' + pos.y + 'px)';
     hlBlockEl.classList.add('on');
     hlRemain = HL_SHOW_MS;
     hlResumeAt = Date.now();
     hlArmHide();
-    hlArmSlide();
   }
   function hlPauseTimers() {
     if (!hlVisible) return;
@@ -1565,46 +1691,22 @@
       clearTimeout(hlHideTimer); hlHideTimer = null;
       hlRemain = Math.max(0, hlRemain - (Date.now() - hlResumeAt));
     }
-    if (hlSlideTimer) { clearTimeout(hlSlideTimer); hlSlideTimer = null; }
   }
   function hlResumeTimers() {
     if (!hlVisible) return;
-    hlResumeAt = Date.now();
     hlArmHide();
-    hlArmSlide();
   }
   function hlArmHide() {
     if (hlHideTimer) clearTimeout(hlHideTimer);
     hlResumeAt = Date.now();
     hlHideTimer = setTimeout(() => { hlHideTimer = null; hideHighlight(); }, Math.max(250, hlRemain));
   }
-  function hlArmSlide() {
-    if (hlSlideTimer) clearTimeout(hlSlideTimer);
-    if (reducedMotion) return;
-    hlSlideTimer = setTimeout(() => {
-      hlSlideTimer = null;
-      if (!hlVisible || hlHovered) return;
-      const pos = hlFindSpot();
-      if (pos && hlBlockEl) {
-        const r = hlBlockEl.getBoundingClientRect();
-        const curX = Math.round(r.left), curY = Math.round(r.top);
-        let nx = pos.x, ny = pos.y;
-        if (Math.abs(nx - curX) < 60 && Math.abs(ny - curY) < 60) {
-          nx = clamp(nx + (nx > window.innerWidth / 2 ? -160 : 160), 10, Math.max(10, window.innerWidth - pos.w - 10));
-        }
-        hlBlockEl.style.width = pos.w + 'px';
-        hlBlockEl.style.height = pos.h + 'px';
-        hlBlockEl.style.transform = 'translate(' + nx + 'px,' + ny + 'px)';
-      }
-      hlArmSlide();
-    }, HL_SLIDE_MS);
-  }
-  function hideHighlight(instant) {
+  function hideHighlight(instant, noLayout) {
     if (!hlBlockEl) return;
-    const wasVisible = hlVisible;
+    const wasVisible = hlVisible || !!hlGap;
+    const hadGap = !!hlGap;
     hlVisible = false; hlHovered = false;
     if (hlHideTimer) { clearTimeout(hlHideTimer); hlHideTimer = null; }
-    if (hlSlideTimer) { clearTimeout(hlSlideTimer); hlSlideTimer = null; }
     hlBlockEl.classList.remove('on');
     if (instant) {
       hlBlockEl.hidden = true;
@@ -1613,7 +1715,11 @@
       hlHideTO = setTimeout(() => { if (!hlVisible) hlBlockEl.hidden = true; }, 550);
     }
     hlCurrent = null;
-    if (wasVisible || instant) hlScheduleIdle();
+    hlGap = null;
+    if (wasVisible) hlScheduleIdle();
+    if (hadGap && !noLayout && !S.openUid && !S.aboutOpen && !S.panelOpen && !S.hlOpen) {
+      layout(); // grid closes back up
+    }
   }
   function highlightHtml(h) {
     const photos = (h.photos || []).map((p) =>
@@ -1814,6 +1920,7 @@
     window.addEventListener('resize', () => {
       clearTimeout(bindEvents._rt);
       bindEvents._rt = setTimeout(() => {
+        if (hlVisible) hideHighlight(true);
         measure();
         if (isMobile()) { layoutMobile(); return; }
         wall.style.height = '';

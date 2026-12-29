@@ -218,10 +218,13 @@ it through the Storyblok Content API.
 - **Highlights on the site:** `/highlights` is a top-level page (linked from
   the gallery nav) listing every highlight; clicking a card opens the
   highlight detail sheet (`?highlight=<slug>` deep links work on both pages).
-  On the gallery wall a bright `#e8ff3a` block spanning several grid cells
-  appears after ~30 s of inactivity, stays ~20 s (paused while hovered, kept
-  on click), rotates randomly through the highlights and slides between
-  random grid spots every ~4 s. Clicking it opens the same detail sheet.
+  On the gallery wall a bright `#e8ff3a` block appears after ~30 s of
+  inactivity and takes a multi-cell rectangle in the grid (4×3 cells on
+  desktop, 2×2 on mobile) — the works around it slide aside once to make room
+  and close back up when it leaves. It stays ~20 s (paused while hovered, kept
+  on click) in that spot, then disappears; the next appearance rotates to the
+  next highlight in order and picks a different section of the grid. Clicking
+  it opens the same detail sheet.
 - The artwork catalogue itself is not in Storyblok — `data/catalog.json` is
   generated from objkt.com + transient.xyz by `scripts/catalog.py`.
 
