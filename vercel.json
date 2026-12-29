@@ -29,5 +29,25 @@
       "maxDuration": 60,
       "includeFiles": "page.html"
     }
-  }
+  },
+  "headers": [
+    {
+      "source": "/og.jpg",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=604800, s-maxage=604800"
+        }
+      ]
+    },
+    {
+      "source": "/data/og/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=604800, s-maxage=604800"
+        }
+      ]
+    }
+  ]
 }

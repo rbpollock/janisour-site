@@ -25,6 +25,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import quote
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 IS_VERCEL = bool(os.environ.get("VERCEL"))
@@ -748,12 +749,13 @@ def share_meta(work_uid=None):
                 pass
             desc = "%s — %s · Janis (janisour33)" % (name, " · ".join(bits))
         uid = item.get("uid")
-        og_img = "%s/data/og/%s.jpg" % (base, uid)
+        uid_q = quote(str(uid), safe="-._~")
+        og_img = "%s/data/og/%s.jpg" % (base, uid_q)
         meta.update({
             "title": "%s — Janis" % name,
             "document_title": "%s — Janis (janisour33)" % name,
             "description": _og_trim(desc, 200),
-            "url": "%s/?work=%s" % (base, uid),
+            "url": "%s/?work=%s" % (base, uid_q),
             "image": og_img,
             "image_width": 1200,
             "image_height": 630,
@@ -763,7 +765,7 @@ def share_meta(work_uid=None):
                 "@context": "https://schema.org",
                 "@type": "VisualArtwork",
                 "name": name,
-                "url": "%s/?work=%s" % (base, uid),
+                "url": "%s/?work=%s" % (base, uid_q),
                 "image": og_img,
                 "description": _og_trim(desc, 300),
                 "artMedium": "digital photograph / NFT",
@@ -826,6 +828,7 @@ def share_meta_html(meta):
         '<meta property="og:description" content="%s">' % desc,
         '<meta property="og:url" content="%s">' % url,
         '<meta property="og:image" content="%s">' % image,
+        '<meta property="og:image:type" content="image/jpeg">',
         '<meta property="og:image:width" content="%d">' % int(meta["image_width"]),
         '<meta property="og:image:height" content="%d">' % int(meta["image_height"]),
         '<meta property="og:image:alt" content="%s">' % alt,
