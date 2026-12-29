@@ -747,7 +747,7 @@
       '<button class="d-close" id="d-close" aria-label="Close">×</button>' +
       mediaHtml +
       '<div class="detail-body">' +
-        '<div class="d-kicker">' + esc(item.collection) + ' · ' + platformName + (hasVideo ? ' · motion' : '') + '</div>' +
+        '<div class="d-kicker"><button class="d-coll" id="d-coll" type="button" title="Show the ' + esc(item.collection) + ' collection">' + esc(item.collection) + '</button> · ' + platformName + (hasVideo ? ' · motion' : '') + '</div>' +
         '<h2 class="d-title">' + esc(item.name) + '</h2>' +
         '<div class="d-byline">' + byline + '</div>' +
         (item.description ? '<p class="d-desc">' + esc(item.description) + '</p>' : '') +
@@ -771,6 +771,13 @@
 
     const q = (sel) => $(sel, detailEl);
     if (q('#d-close')) q('#d-close').onclick = (e) => { e.stopPropagation(); closeOpen(); };
+    if (q('#d-coll')) q('#d-coll').onclick = (e) => {
+      e.stopPropagation();
+      if (!item.collection_slug) return;
+      closeOpen();
+      S.filter.collection = item.collection_slug;
+      applyFilter();
+    };
     if (q('#btn-copy')) q('#btn-copy').onclick = (e) => { e.stopPropagation(); copyWorkLink(item); };
     if (q('#btn-print')) q('#btn-print').onclick = (e) => { e.stopPropagation(); openPrint(item); };
     if (q('#btn-buy')) q('#btn-buy').onclick = (e) => { e.stopPropagation(); onBuyClick(item); };
