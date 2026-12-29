@@ -148,9 +148,13 @@ def seed_org_content():
     org = _read(os.path.join(DATA, "organization.json"), {})
     df = org.get("default_filter") or {}
     renames = org.get("collection_renames") or {}
+    order = org.get("collection_order") or []
+    if not order:
+        cat = _read(os.path.join(DATA, "catalog.json"), {})
+        order = [c.get("slug") for c in ((cat.get("meta") or {}).get("collections") or []) if c.get("slug")]
     return {
         "component": "organisation",
-        "collection_order": "\n".join(org.get("collection_order") or []),
+        "collection_order": "\n".join(order),
         "collection_renames": "\n".join("%s | %s" % (k, v) for k, v in renames.items()),
         "hidden_collections": "\n".join(org.get("hidden_collections") or []),
         "default_platform": df.get("platform") or "all",

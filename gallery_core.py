@@ -31,6 +31,26 @@ PRINT_PRODUCTS_PATH = os.path.join(DATA, "print_products.json")
 PRINT_ORDERS_PATH = ("/tmp/print_orders.json" if IS_VERCEL else os.path.join(DATA, "print_orders.json"))
 PRINT_ORDERS_MAX = 200
 
+
+def _load_dotenv():
+    """Load .env.local (git-ignored) into the environment for local development."""
+    path = os.path.join(BASE, ".env.local")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, val = line.partition("=")
+                key, val = key.strip(), val.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = val
+    except OSError:
+        pass
+
+
+_load_dotenv()
+
 _LOCK = threading.Lock()
 _CACHE = {}
 
@@ -82,7 +102,7 @@ def curl_json(method, url, payload=None, headers=None, timeout=60, follow=False)
         body_path = tf.name
     with tempfile.NamedTemporaryFile(delete=False) as of:
         out_path = of.name
-    cmd = ["curl", "-sS", "-m", str(timeout), "-o", out_path, "-w", "%{http_code}"]
+    cmd = ["curl", "-sSL", "-m", str(timeout), "-X", method, "-o", out_path, "-w", "%{http_code}"]
     if follow:
         cmd.append("-L")
     if method != "GET":
