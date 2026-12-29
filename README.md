@@ -109,6 +109,23 @@ real ask on each marketplace contract and prints the Michelson parameter — a
 cheap regression check when contracts or Taquito change. **Note:** Taquito 25
 removed `contract.methods`; the bridge uses `contract.methodsObject`.
 
+Wallet bundle gotchas:
+
+- **Node globals.** Beacon / matrix-js-sdk reference `Buffer` and `process`.
+  `wallet/src/index.js` installs `buffer` + `process` shims at the top of the
+  entry module (plain imports in a separate side-effect module get dropped by
+  esbuild). Without them `connectTezos()` hangs with no UI and logs
+  `ReferenceError: Buffer is not defined` to the console.
+- **Cache busting.** `/vendor/janis-wallet.js` is served with `max-age=86400`
+  and `app.js` loads it as `/vendor/janis-wallet.js?v=N` — bump `N` whenever
+  the bundle is rebuilt, otherwise returning visitors keep the old bundle.
+- **Mobile / WalletConnect.** Without a Reown project id Beacon uses its
+  built-in demo project id (works for testing, but logs a ToS warning and
+  WalletConnect pairing may be rate-limited). Set
+  `window.JANIS_WALLETCONNECT_PROJECT_ID = "…"` in `index.html` before
+  `app.js` and the bundle passes `walletConnectOptions: { projectId }` to
+  BeaconWallet. Extension + Matrix wallets (Kukai web, Umami web) work without it.
+
 | Marketplace contract | Version | `fulfill_ask` shape |
 | --- | --- | --- |
 | `KT1SwbTqhSKF6Pdokiu1K4Fpi17ahPPzmt1X` | current objkt marketplace | `{ask_id, amount:1, proxy_for:null, condition_extra:null, referrers:map}` |

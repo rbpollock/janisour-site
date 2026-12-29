@@ -2,10 +2,16 @@
 // Bundled by esbuild into vendor/janis-wallet.js (exposes window.JanisWallet).
 //  - Tezos: Beacon (TZIP-10) via @taquito/beacon-wallet, buys from the objkt order book.
 //  - EVM: injected provider (MetaMask etc.) via ethers v6 (transient.xyz order book later).
+import { Buffer as NodeBuffer } from "buffer";
+import processShim from "process";
 import { TezosToolkit, MichelsonMap } from "@taquito/taquito";
 import { BeaconWallet } from "@taquito/beacon-wallet";
 import { NetworkType, PermissionScope } from "@airgap/beacon-sdk";
 import { BrowserProvider } from "ethers";
+
+// Beacon and matrix-js-sdk expect Node globals; the bundle targets the browser.
+if (typeof globalThis.Buffer === "undefined") globalThis.Buffer = NodeBuffer;
+if (typeof globalThis.process === "undefined") globalThis.process = processShim;
 
 const TEZOS_RPC = "https://rpc.tzkt.io/mainnet";
 const Tezos = new TezosToolkit(TEZOS_RPC);
@@ -29,10 +35,16 @@ function emit() {
 
 async function getBeacon() {
   if (beacon) return beacon;
+  // Optional WalletConnect (Reown) project id for mobile wallets; set
+  // window.JANIS_WALLETCONNECT_PROJECT_ID in index.html once you have one.
+  // Without it Beacon falls back to its demo project id (extension + Matrix
+  // wallets still work, WalletConnect pairings are for testing only).
+  const wcProjectId = (typeof window !== "undefined" && window.JANIS_WALLETCONNECT_PROJECT_ID) || "";
   beacon = new BeaconWallet({
     name: "Janisour",
     iconUrl: (typeof location !== "undefined" ? location.origin : "") + "/icon-192.png",
     network: { type: NetworkType.MAINNET },
+    ...(wcProjectId ? { walletConnectOptions: { projectId: wcProjectId } } : {}),
   });
   return beacon;
 }
