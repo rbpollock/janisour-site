@@ -5,7 +5,7 @@ import sys
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gallery_core as core
 
 
@@ -20,11 +20,14 @@ class handler(BaseHTTPRequestHandler):
             html_text = core.render_index_html(work)
             status = 200
         except Exception:  # noqa: BLE001
-            try:
-                with open(os.path.join(core.BASE, "page.html"), "r", encoding="utf-8") as fh:
-                    html_text = fh.read()
-            except Exception:
-                html_text = "<!doctype html><title>Janis — photographs</title>"
+            html_text = "<!doctype html><title>Janis — photographs</title>"
+            for candidate in (os.path.join(core.BASE, "page.html"), os.path.join(core.HERE, "page.html")):
+                try:
+                    with open(candidate, "r", encoding="utf-8") as fh:
+                        html_text = fh.read()
+                    break
+                except Exception:  # noqa: BLE001
+                    pass
             status = 200
         body = html_text.encode("utf-8")
         self.send_response(status)

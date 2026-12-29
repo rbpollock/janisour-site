@@ -27,6 +27,10 @@
   "functions": {
     "api/**/*.py": {
       "maxDuration": 60
+    },
+    "api/page.py": {
+      "maxDuration": 60,
+      "includeFiles": "page.html"
     }
   }
 }

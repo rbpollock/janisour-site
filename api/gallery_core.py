@@ -842,8 +842,14 @@ def share_meta_html(meta):
 
 def render_index_html(work_uid=None):
     """Page template with server-injected share metadata for the home page or one work."""
-    with open(os.path.join(BASE, "page.html"), "r", encoding="utf-8") as fh:
-        doc = fh.read()
+    doc = None
+    for candidate in (os.path.join(BASE, "page.html"), os.path.join(HERE, "page.html")):
+        if os.path.isfile(candidate):
+            with open(candidate, "r", encoding="utf-8") as fh:
+                doc = fh.read()
+            break
+    if doc is None:
+        raise FileNotFoundError("page.html template not found")
     block = share_meta_html(share_meta(work_uid))
     start_marker = "<!-- share:start -->"
     end_marker = "<!-- share:end -->"
