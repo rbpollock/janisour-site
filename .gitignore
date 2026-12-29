@@ -6,3 +6,4 @@ data/raw_objkt.json
 data/raw_transient.json
 data/print_orders.json
 .vercel/
+.vercel

@@ -176,20 +176,40 @@ with a clear message; edit locally and redeploy, or manage About in Storyblok.
 
 ## Deploying to Vercel
 
+**Live:** https://janisour-site.vercel.app (Vercel project `janisour-site`,
+team `rbpollocks-projects`).
+
 Static files are served from the repo root; API routes are Python functions
 in `api/` (`api/catalog.py`, `api/about.py`, `api/organization.py`,
 `api/print/*.py`, …) sharing `api/gallery_core.py` (copy of the root
-`gallery_core.py`; keep them in sync with
-`cp gallery_core.py api/gallery_core.py`, or run `scripts/sync_api_core.sh`).
-`vercel.json` bundles `data/*.json` into the functions via `includeFiles`.
+`gallery_core.py`; keep them in sync with `scripts/sync_api_core.sh`).
 `data/art/` is served as static assets. `wallet/` sources and `scripts/` are
-excluded from the deployment by `.vercelignore`.
+excluded from the deployment by `.vercelignore` (patterns for root files are
+anchored: `/server.py`, `/gallery_core.py` — an unanchored `gallery_core.py`
+would also exclude `api/gallery_core.py`).
+
+**Important project setting:** the Framework Preset must be **Other**, not
+Python. Vercel's Python preset expects a single ASGI/WSGI entrypoint and
+rejects a file-per-endpoint `api/` project; `Other` enables the classic
+`api/` directory mapping where each `.py` file is its own function. Set it
+once:
+
+```bash
+vercel project update janisour-site --framework other --scope rbpollocks-projects
+```
+
+Deploy:
 
 ```bash
 cp gallery_core.py api/gallery_core.py
-vercel --scope rbpollocks-projects          # preview
-vercel --prod --scope rbpollocks-projects   # production
+vercel --yes --prod --scope rbpollocks-projects
 ```
+
+`api/gallery_core.py` and `data/*.json` are bundled into every function
+automatically (they are part of the uploaded source tree). On the hosted
+deployment the filesystem is read-only: `/admin` saves and catalogue re-scans
+are disabled with an explanatory message; use the local server for editing or
+connect Storyblok.
 
 Environment variables (all optional): `STORYBLOK_TOKEN`,
 `STORYBLOK_ABOUT_SLUG`, `STORYBLOK_REGION`, `PRINT_PROVIDER`,
