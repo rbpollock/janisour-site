@@ -129,6 +129,14 @@ class Handler(BaseHTTPRequestHandler):
         path = parsed.path
         if path.startswith("/api/"):
             return self._api_get(path, parse_qs(parsed.query))
+        if path in ("/", "/index.html"):
+            qs = parse_qs(parsed.query)
+            work = (qs.get("work") or [""])[0] or None
+            try:
+                html_text = core.render_index_html(work)
+                return self._send(200, html_text.encode("utf-8"), "text/html; charset=utf-8", "no-cache")
+            except Exception:  # noqa: BLE001
+                pass
         return self._static(path)
 
     def do_HEAD(self):  # noqa: N802

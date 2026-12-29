@@ -616,6 +616,7 @@
     renderAbout();
     aboutEl.classList.add('show');
     root.classList.add('has-open');
+    setMetaTags({ title: 'About — Janis (janisour33)', desc: INITIAL_DESC, image: location.origin + '/og.jpg', url: location.origin + '/' });
     if (isMobile()) document.body.classList.add('modal-open');
     for (const c of cells) c.el.classList.remove('is-open');
     layout();
@@ -784,6 +785,7 @@
     S.openUid = uid;
     aboutEl.classList.remove('show');
     renderDetail(item);
+    updateWorkMeta(item);
     root.classList.add('has-open');
     for (const c of cells) c.el.classList.toggle('is-open', c.uid === uid);
     layout();
@@ -809,6 +811,7 @@
     aboutEl.classList.remove('show');
     root.classList.remove('has-open');
     document.body.classList.remove('modal-open');
+    resetMeta();
     for (const c of cells) c.el.classList.remove('is-open');
     layout();
     updateArrows();
@@ -851,6 +854,41 @@
     } else {
       fallback();
     }
+  }
+
+  // Keep document <title> and share meta in sync with the open view (crawlers
+  // get server-rendered per-work meta from /api/page; this covers browser tabs
+  // and share sheets that read the live DOM).
+  const INITIAL_TITLE = 'Janis — photographs';
+  const INITIAL_DESC = 'The complete photographic collection of Janis (janisour33) across objkt.com and transient.xyz — 431 works in one wall.';
+  function setMetaTags(t) {
+    document.title = t.title || INITIAL_TITLE;
+    const put = (sel, attr, val) => { const el = document.querySelector(sel); if (el && val != null) el.setAttribute(attr, val); };
+    put('meta[name="description"]', 'content', t.desc);
+    put('meta[property="og:title"]', 'content', t.title);
+    put('meta[property="og:description"]', 'content', t.desc);
+    put('meta[property="og:image"]', 'content', t.image);
+    put('meta[property="og:url"]', 'content', t.url);
+    put('meta[name="twitter:title"]', 'content', t.title);
+    put('meta[name="twitter:description"]', 'content', t.desc);
+    put('meta[name="twitter:image"]', 'content', t.image);
+    put('link[rel="canonical"]', 'href', t.url);
+  }
+  function resetMeta() {
+    setMetaTags({ title: INITIAL_TITLE, desc: INITIAL_DESC, image: location.origin + '/og.jpg', url: location.origin + '/' });
+  }
+  function updateWorkMeta(item) {
+    const base = location.origin;
+    const platformName = item.platform === 'objkt' ? 'objkt.com' : 'transient.xyz';
+    let desc = String(item.description || '').replace(/\s+/g, ' ').trim();
+    if (!desc) desc = item.name + ' — ' + (item.collection || 'Works') + ' · ' + platformName + ' · Janis (janisour33)';
+    if (desc.length > 200) desc = desc.slice(0, 199).replace(/\s+\S*$/, '') + '…';
+    setMetaTags({
+      title: item.name + ' — Janis (janisour33)',
+      desc,
+      image: base + '/data/og/' + encodeURIComponent(item.uid) + '.jpg',
+      url: base + '/?work=' + encodeURIComponent(item.uid),
+    });
   }
 
   function syncHash() {

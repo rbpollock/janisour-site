@@ -251,6 +251,26 @@ editing `data/*.json` directly. Login endpoints: `POST /api/admin/nonce`
 (address → challenge + TZIP-10 payload), `POST /api/admin/session` (verify
 signature, set cookie), `POST /api/admin/logout`.
 
+## Social share cards
+
+- `og.jpg` (1200×630) is the default site preview; `data/og/<uid>.jpg` is a per-work
+  1200×630 JPEG card (blurred artwork backdrop + sharp artwork + title /
+  collection · platform caption, generated with PIL/Lato by
+  `python3 scripts/og_images.py`; add `--force` to regenerate, also rewrites
+  `og.jpg`). Re-run it after `scripts/catalog.py` finds new works.
+- `GET /` is rewritten to the Python function `api/page.py`, which injects
+  per-request Open Graph / Twitter / JSON-LD metadata into `index.html`
+  between the `<!-- share:start -->` / `<!-- share:end -->` markers:
+  home meta for `/`, and for `/?work=<uid>` the work's title, description,
+  canonical URL and its card `data/og/<uid>.jpg` (`og:type article` +
+  schema.org `VisualArtwork`). Social crawlers don't run JS, so this is what
+  makes individual-piece links preview properly; `app.js` also keeps
+  `document.title` and the og/twitter tags in sync when a work is opened or
+  closed in the browser. `SITE_URL` env can override the default
+  `https://www.janisour.com` origin used for absolute URLs.
+- The static `index.html` carries default home meta inside the markers, so a
+  direct `/index.html` still previews sensibly.
+
 ## API reference
 
 | Method | Path | Purpose |

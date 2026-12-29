@@ -12,6 +12,7 @@ import base64
 import copy
 import hashlib
 import hmac
+import html
 import json
 import os
 import random
@@ -700,6 +701,157 @@ def is_auth_error(res):
     if not isinstance(res, str):
         return False
     return res.startswith("Sign in with") or "admin allowlist" in res
+
+
+# ------------------------------------------------------- social share metadata
+def site_base_url():
+    return (os.environ.get("SITE_URL") or "https://www.janisour.com").rstrip("/")
+
+
+def _og_trim(text, limit=200):
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" ,.;:-") + "…"
+
+
+def share_meta(work_uid=None):
+    """Open Graph / Twitter metadata for the home page or one work (?work=uid)."""
+    base = site_base_url()
+    meta = {
+        "site_name": "Janis — photographs",
+        "type": "website",
+        "twitter_card": "summary_large_image",
+    }
+    item = find_item(work_uid) if work_uid else None
+    if item:
+        name = item.get("name") or "Untitled"
+        collection = item.get("collection") or "Works"
+        try:
+            org = get_organization() or {}
+            renamed = (org.get("collection_renames") or {}).get(item.get("collection_slug"))
+            if renamed:
+                collection = renamed
+        except Exception:  # noqa: BLE001
+            pass
+        platform = "objkt.com" if item.get("platform") == "objkt" else "transient.xyz"
+        desc = " ".join(str(item.get("description") or "").split())
+        if not desc:
+            bits = [collection, platform]
+            try:
+                if int(item.get("supply") or 0) > 1:
+                    bits.append("edition of %s" % item.get("supply"))
+            except Exception:  # noqa: BLE001
+                pass
+            desc = "%s — %s · Janis (janisour33)" % (name, " · ".join(bits))
+        uid = item.get("uid")
+        og_img = "%s/data/og/%s.jpg" % (base, uid)
+        meta.update({
+            "title": "%s — Janis" % name,
+            "document_title": "%s — Janis (janisour33)" % name,
+            "description": _og_trim(desc, 200),
+            "url": "%s/?work=%s" % (base, uid),
+            "image": og_img,
+            "image_width": 1200,
+            "image_height": 630,
+            "image_alt": "%s — %s" % (name, collection),
+            "type": "article",
+            "jsonld": {
+                "@context": "https://schema.org",
+                "@type": "VisualArtwork",
+                "name": name,
+                "url": "%s/?work=%s" % (base, uid),
+                "image": og_img,
+                "description": _og_trim(desc, 300),
+                "artMedium": "digital photograph / NFT",
+                "artform": "photography",
+                "creator": {"@type": "Person", "name": "Janis", "alternateName": "janisour33", "url": base + "/"},
+                **({"dateCreated": str(item.get("created_at"))[:10]} if item.get("created_at") else {}),
+            },
+        })
+    else:
+        tagline = "I turn what I cannot say into photographs."
+        try:
+            about = get_about() or {}
+            tagline = (about.get("tagline") or tagline).strip()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            total = len(get_catalog().get("items") or [])
+        except Exception:  # noqa: BLE001
+            total = 0
+        desc = "%s The complete photographic collection of Janis (janisour33) across objkt.com and transient.xyz — %d works in one wall." % (tagline, total)
+        meta.update({
+            "title": "Janis — photographs",
+            "document_title": "Janis — photographs",
+            "description": _og_trim(desc, 250),
+            "url": base + "/",
+            "image": base + "/og.jpg",
+            "image_width": 1200,
+            "image_height": 630,
+            "image_alt": "Janis — photographs, janisour33",
+            "jsonld": {
+                "@context": "https://schema.org",
+                "@type": "WebSite",
+                "name": "Janis — photographs",
+                "url": base + "/",
+                "description": _og_trim(desc, 250),
+                "author": {"@type": "Person", "name": "Janis", "alternateName": "janisour33"},
+            },
+        })
+    return meta
+
+
+def _attr(value):
+    return html.escape(str(value if value is not None else ""), quote=True)
+
+
+def share_meta_html(meta):
+    t = _attr(meta["document_title"])
+    title = _attr(meta["title"])
+    desc = _attr(meta["description"])
+    url = _attr(meta["url"])
+    image = _attr(meta["image"])
+    alt = _attr(meta["image_alt"])
+    lines = [
+        "<title>%s</title>" % t,
+        '<meta name="description" content="%s">' % desc,
+        '<link rel="canonical" href="%s">' % url,
+        '<meta property="og:site_name" content="%s">' % _attr(meta["site_name"]),
+        '<meta property="og:type" content="%s">' % _attr(meta["type"]),
+        '<meta property="og:title" content="%s">' % title,
+        '<meta property="og:description" content="%s">' % desc,
+        '<meta property="og:url" content="%s">' % url,
+        '<meta property="og:image" content="%s">' % image,
+        '<meta property="og:image:width" content="%d">' % int(meta["image_width"]),
+        '<meta property="og:image:height" content="%d">' % int(meta["image_height"]),
+        '<meta property="og:image:alt" content="%s">' % alt,
+        '<meta name="twitter:card" content="%s">' % _attr(meta["twitter_card"]),
+        '<meta name="twitter:title" content="%s">' % title,
+        '<meta name="twitter:description" content="%s">' % desc,
+        '<meta name="twitter:image" content="%s">' % image,
+        '<meta name="twitter:image:alt" content="%s">' % alt,
+    ]
+    if meta.get("jsonld"):
+        lines.append('<script type="application/ld+json">%s</script>' % json.dumps(meta["jsonld"], ensure_ascii=False))
+    return "\n    ".join(lines)
+
+
+def render_index_html(work_uid=None):
+    """index.html with server-injected share metadata for the home page or one work."""
+    with open(os.path.join(BASE, "index.html"), "r", encoding="utf-8") as fh:
+        doc = fh.read()
+    block = share_meta_html(share_meta(work_uid))
+    start_marker = "<!-- share:start -->"
+    end_marker = "<!-- share:end -->"
+    if start_marker in doc and end_marker in doc:
+        a = doc.index(start_marker) + len(start_marker)
+        b = doc.index(end_marker)
+        return doc[:a] + "\n    " + block + "\n    " + doc[b:]
+    return doc
 
 
 # ----------------------------------------------- Storyblok Management API writes
