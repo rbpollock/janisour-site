@@ -1533,73 +1533,62 @@
     if (n < 2 || W <= 0 || H <= 0) return null;
     const base = planRows(W, H, n);
     const estCols = Math.max(1, Math.round(n / Math.max(1, base.r)));
-    let spanC = clamp(Math.round(estCols * 0.16), 2, 4);
-    if (estCols <= 3) spanC = Math.max(1, estCols - 1);
-    spanC = Math.max(1, Math.min(spanC, 4));
-    const startSpanR = base.r >= 3 ? 3 : Math.max(1, base.r - 1);
-    let plan = null;
-    // Prefer rows with equal column counts so the block is a clean rectangle
-    // aligned with the grid; fall back to fewer rows if no uniform run exists.
-    for (let tryR = startSpanR; tryR >= 1 && !plan; tryR--) {
-      const total = n + spanC * tryR;
-      const r = planRows(W, H, total).r;
-      if (tryR > r) continue;
-      const k = Math.floor(total / r), rem = total % r;
-      const rowsM = [];
-      for (let i = 0; i < r; i++) rowsM.push(k + Math.floor(((i + 1) * rem) / r) - Math.floor((i * rem) / r));
-      const minRow = (r - tryR >= 1) ? 1 : 0;
-      const uniform = [];
-      for (let r0 = minRow; r0 + tryR <= r; r0++) {
-        const m0 = rowsM[r0];
-        let same = true;
-        for (let i = r0 + 1; i < r0 + tryR; i++) if (rowsM[i] !== m0) { same = false; break; }
-        if (same && m0 >= spanC) uniform.push({ r0, m: m0 });
-      }
-      if (!uniform.length && minRow > 0) {
-        for (let r0 = 0; r0 + tryR <= r; r0++) {
-          const m0 = rowsM[r0];
-          let same = true;
-          for (let i = r0 + 1; i < r0 + tryR; i++) if (rowsM[i] !== m0) { same = false; break; }
-          if (same && m0 >= spanC) uniform.push({ r0, m: m0 });
+    // Find a clean uniform grid C x R where C*R === n + blockSlots and the block
+    // is a generous rectangle (aim for ~20–35 cells). Keeping rows uniform means
+    // the block aligns exactly with the grid and pushes works aside cleanly.
+    let best = null, bestScore = Infinity;
+    const rMin = Math.max(3, base.r - 4), rMax = base.r + 4;
+    for (let spanR = 2; spanR <= 5; spanR++) {
+      for (let spanC = 2; spanC <= 8; spanC++) {
+        const total = n + spanC * spanR;
+        for (let R = rMin; R <= rMax; R++) {
+          if (total % R !== 0) continue;
+          const C = total / R;
+          if (C < 4 || C > estCols * 2) continue;
+          if (spanC > C - 2 || spanR > R - 1) continue;
+          const dev = Math.abs(C - estCols) / Math.max(1, estCols) + Math.abs(R - base.r) * 0.5;
+          if (dev > 1.0) continue;
+          const area = spanC * spanR;
+          let score = dev
+            + Math.max(0, 20 - area) * 0.16
+            + Math.max(0, area - 40) * 0.05
+            - Math.min(area, 40) * 0.008
+            - Math.min(spanC, spanR) * 0.01
+            - spanC * 0.004; // slight preference for landscape
+          if (score < bestScore) { bestScore = score; best = { C, R, spanC, spanR, total }; }
         }
       }
-      if (uniform.length) plan = { spanR: tryR, total, r, rowsM, uniform };
-    }
-    if (!plan) return null;
-    const { spanR, total, r, rowsM, uniform } = plan;
-    const rowH = H / r;
-    const slots = [];
-    const rowStarts = [];
-    let rowStart = 0;
-    for (let i = 0; i < r; i++) {
-      rowStarts.push(rowStart);
-      const m = rowsM[i], cw = W / m;
-      for (let j = 0; j < m; j++) slots.push({ x: j * cw, y: i * rowH, w: cw, h: rowH });
-      rowStart += m;
-    }
-    let best = null, bestDist = -1;
-    for (let t = 0; t < 80; t++) {
-      const cand = uniform[Math.floor(Math.random() * uniform.length)];
-      const c0 = Math.floor(Math.random() * (cand.m - spanC + 1));
-      if (cand.r0 === 0 && c0 === 0) continue; // keep About top-left
-      const sec = { fx: (c0 + spanC / 2) / cand.m, fy: (cand.r0 + spanR / 2) / r };
-      const d = hlLastSection ? Math.hypot(sec.fx - hlLastSection.fx, sec.fy - hlLastSection.fy) : 1;
-      if (d > bestDist) { bestDist = d; best = { r0: cand.r0, c0, m: cand.m, sec }; }
-      if (d >= 0.5) break;
     }
     if (!best) return null;
-    const { r0, c0, m, sec } = best;
-    const cw = W / m;
+    const { C, R, spanC, spanR, total } = best;
+    const cw = W / C, ch = H / R;
+    const slots = [];
+    for (let i = 0; i < R; i++) {
+      for (let j = 0; j < C; j++) slots.push({ x: j * cw, y: i * ch, w: cw, h: ch });
+    }
+    const minRow = (R - spanR >= 1) ? 1 : 0; // leave the top row clear of the fixed bar
+    let sel = null, bestDist = -1;
+    for (let t = 0; t < 90; t++) {
+      const r0 = minRow + Math.floor(Math.random() * Math.max(1, R - spanR - minRow + 1));
+      const c0 = Math.floor(Math.random() * (C - spanC + 1));
+      if (r0 === 0 && c0 === 0) continue; // keep About pinned top-left
+      const sec = { fx: (c0 + spanC / 2) / C, fy: (r0 + spanR / 2) / R };
+      const d = hlLastSection ? Math.hypot(sec.fx - hlLastSection.fx, sec.fy - hlLastSection.fy) : 1;
+      if (d > bestDist) { bestDist = d; sel = { r0, c0, sec }; }
+      if (d >= 0.5) break;
+    }
+    if (!sel) return null;
+    const { r0, c0, sec } = sel;
     const reserved = [];
     for (let i = r0; i < r0 + spanR; i++) {
-      for (let j = c0; j < c0 + spanC; j++) reserved.push(rowStarts[i] + j);
+      for (let j = c0; j < c0 + spanC; j++) reserved.push(i * C + j);
     }
-    const rect = { x: c0 * cw, y: r0 * rowH, w: spanC * cw, h: spanR * rowH };
+    const rect = { x: c0 * cw, y: r0 * ch, w: spanC * cw, h: spanR * ch };
     return { active: true, mode: 'desktop', n, total, slots, reserved, rect, section: sec };
   }
 
-  // Mobile flow grid: reserve a 2x2 block in the 3/4 column grid near the
-  // current viewport; the works after it shift down by four slots.
+  // Mobile flow grid: reserve a 2x2 block in the 3/4 column grid, always inside
+  // the part of the wall currently visible on screen (below the fixed bar).
   function hlComputeGapMobile(list) {
     const W = L.W;
     const cols = W < 480 ? 3 : 4;
@@ -1615,25 +1604,35 @@
       if ((r0 + spanR - 1) * cols + spanC - 1 < total) valid.push(r0);
     }
     if (!valid.length) return null;
-    const centerRow = Math.max(0, Math.round((window.scrollY + window.innerHeight * 0.45 - padTop) / cw - spanR / 2));
-    let best = null, bestScore = -1e9;
-    for (let t = 0; t < 70; t++) {
-      const r0 = valid[Math.floor(Math.random() * valid.length)];
+    const wallRect = wall.getBoundingClientRect();
+    const wallTopDoc = wallRect.top + window.scrollY;
+    const blockH = spanR * cw;
+    const topDoc = window.scrollY + 52; // keep clear of the fixed top bar
+    const bottomDoc = window.scrollY + window.innerHeight - 12;
+    const rMinVis = Math.ceil((topDoc - wallTopDoc - padTop) / cw);
+    const rMaxVis = Math.floor((bottomDoc - wallTopDoc - padTop - blockH) / cw);
+    let visible = valid.filter((r0) => r0 >= rMinVis && r0 <= rMaxVis);
+    if (!visible.length) {
+      // viewport shorter than expected: pick the valid row nearest the middle
+      const center = Math.round((window.scrollY + window.innerHeight * 0.5 - wallTopDoc - padTop) / cw - spanR / 2);
+      visible = valid.slice().sort((a, b) => Math.abs(a - center) - Math.abs(b - center)).slice(0, 2);
+    }
+    let sel = null, bestScore = -1e9;
+    for (let t = 0; t < 80; t++) {
+      const r0 = visible[Math.floor(Math.random() * visible.length)];
       const c0 = Math.floor(Math.random() * (cols - spanC + 1));
       if (r0 === 0 && c0 === 0) continue;
       const sec = { fx: (c0 + spanC / 2) / cols, fy: (r0 + spanR / 2) / rows };
       const dPrev = hlLastSection ? Math.hypot(sec.fx - hlLastSection.fx, sec.fy - hlLastSection.fy) : 1;
-      const distView = Math.abs(r0 - centerRow) / Math.max(1, rows);
-      const score = dPrev - distView * 0.6;
-      if (score > bestScore) { bestScore = score; best = { r0, c0, sec }; }
+      const dNow = hlLastSection ? Math.hypot(sec.fx - hlLastSection.fx, sec.fy - hlLastSection.fy) : 1;
+      const score = dPrev + dNow * 0.001;
+      if (score > bestScore) { bestScore = score; sel = { r0, c0, sec }; }
     }
-    if (!best) return null;
-    const { r0, c0, sec } = best;
+    if (!sel) return null;
+    const { r0, c0, sec } = sel;
     const slots = [];
     for (let row = 0; row < rows; row++) {
-      for (let col = 0; col < cols; col++) {
-        slots.push({ x: col * cw, y: padTop + row * cw, w: cw, h: cw });
-      }
+      for (let col = 0; col < cols; col++) slots.push({ x: col * cw, y: padTop + row * cw, w: cw, h: cw });
     }
     const reserved = [];
     for (let rr = r0; rr < r0 + spanR; rr++) {

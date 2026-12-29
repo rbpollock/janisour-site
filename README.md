@@ -219,9 +219,11 @@ it through the Storyblok Content API.
   the gallery nav) listing every highlight; clicking a card opens the
   highlight detail sheet (`?highlight=<slug>` deep links work on both pages).
   On the gallery wall a bright `#e8ff3a` block appears after ~30 s of
-  inactivity and takes a multi-cell rectangle in the grid (4×3 cells on
-  desktop, 2×2 on mobile) — the works around it slide aside once to make room
-  and close back up when it leaves. It stays ~20 s (paused while hovered, kept
+  inactivity and takes a generous multi-cell rectangle in the grid (found by
+  searching for a uniform grid `C×R = n + blockSlots` so the rectangle aligns
+  exactly; typically ~7×4–5 cells on desktop, 2×2 cells on mobile placed fully
+  inside the currently visible part of the wall) — the works around it slide
+  aside once to make room and close back up when it leaves. It stays ~20 s (paused while hovered, kept
   on click) in that spot, then disappears; the next appearance rotates to the
   next highlight in order and picks a different section of the grid. Clicking
   it opens the same detail sheet.
