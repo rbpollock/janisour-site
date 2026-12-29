@@ -683,6 +683,7 @@
     const i = hlState.edit;
     const h = hlState.list[i];
     h.photos = h.photos || [];
+    h.videos = h.videos || [];
     h.quotes = h.quotes || [];
     h.links = h.links || [];
     const photos = h.photos.map((p, pi) =>
@@ -695,6 +696,18 @@
             '<button type="button" class="adm-x" data-hl-pdel="' + pi + '" aria-label="Remove photo">×</button>' +
           '</div>' +
           '<input type="text" data-pf="caption" data-pi="' + pi + '" value="' + esc(p.caption || '') + '" placeholder="Caption (optional)">' +
+        '</div>' +
+      '</div>').join('');
+    const videos = h.videos.map((v, vi) =>
+      '<div class="hl-adm-photo" data-vi="' + vi + '">' +
+        '<div class="hl-adm-photo-thumb">' + (v.url ? 'Video' : 'No video') + '</div>' +
+        '<div class="hl-adm-photo-fields">' +
+          '<div class="adm-row">' +
+            '<input type="url" class="url" data-vf="url" data-vi="' + vi + '" value="' + esc(v.url || '') + '" placeholder="Paste an MP4 URL or upload (under 3 MB) →" spellcheck="false">' +
+            '<label class="adm-btn alt hl-adm-upload">Upload<input type="file" accept="video/mp4" data-hl-vupload="' + vi + '" hidden></label>' +
+            '<button type="button" class="adm-x" data-hl-vdel="' + vi + '" aria-label="Remove video">×</button>' +
+          '</div>' +
+          '<input type="text" data-vf="caption" data-vi="' + vi + '" value="' + esc(v.caption || '') + '" placeholder="Caption (optional)">' +
         '</div>' +
       '</div>').join('');
     const quotes = h.quotes.map((qt, qi) =>
@@ -721,6 +734,8 @@
         '</div>' +
         '<div class="adm-field" style="margin-top:16px"><label>Photos</label><div id="hlf-photos">' + (photos || '<p class="adm-note" style="margin:0 0 8px">No photos yet.</p>') + '</div>' +
           '<div><button type="button" class="adm-btn alt" id="hlf-add-photo">Add photo</button></div></div>' +
+        '<div class="adm-field" style="margin-top:16px"><label>Videos</label><div id="hlf-videos">' + (videos || '<p class="adm-note" style="margin:0 0 8px">No videos yet.</p>') + '</div>' +
+          '<div><button type="button" class="adm-btn alt" id="hlf-add-video">Add video</button></div></div>' +
         '<div class="adm-field" style="margin-top:16px"><label>Testimonials / quotes / selected comments</label><div id="hlf-quotes">' + (quotes || '<p class="adm-note" style="margin:0 0 8px">No quotes yet.</p>') + '</div>' +
           '<div><button type="button" class="adm-btn alt" id="hlf-add-quote">Add quote</button></div></div>' +
         '<div class="adm-field" style="margin-top:16px"><label>Links</label><div id="hlf-links">' + (links || '<p class="adm-note" style="margin:0 0 8px">No links yet.</p>') + '</div>' +
@@ -775,6 +790,34 @@
       h.photos[pi].url = res.url;
       renderHlForm();
       setStatus(st, 'Photo uploaded ✓ — press Save highlights to publish', 'ok');
+    } catch (err) {
+      setStatus(st, String((err && err.message) || err), 'err');
+    }
+  }
+
+  async function hlUploadVideo(file, vi) {
+    const h = hlState.list[hlState.edit];
+    if (!h || !h.videos[vi]) return;
+    const st = $('#hl-status');
+    if (!/^video\/(mp4|webm|quicktime)$/.test(file.type || '')) { setStatus(st, 'Use an MP4 video.', 'err'); return; }
+    if (file.size > 2.6 * 1024 * 1024) { setStatus(st, 'Video is larger than 2.6 MB — paste a hosted video URL instead.', 'err'); return; }
+    setStatus(st, 'Uploading video…');
+    try {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const fr = new FileReader();
+        fr.onerror = () => reject(new Error('Could not read the video file.'));
+        fr.onload = () => resolve(fr.result);
+        fr.readAsDataURL(file);
+      });
+      const res = await postJSON('/api/organization', {
+        action: 'upload_asset',
+        filename: file.name || ('highlight-' + (h.slug || 'video') + '.mp4'),
+        data_url: dataUrl,
+      });
+      if (!res.url) throw new Error('Upload returned no video URL.');
+      h.videos[vi].url = res.url;
+      renderHlForm();
+      setStatus(st, 'Video uploaded ✓ — press Save highlights to publish', 'ok');
     } catch (err) {
       setStatus(st, String((err && err.message) || err), 'err');
     }
@@ -866,6 +909,9 @@
       } else if (e.target.dataset.lf && e.target.dataset.li != null) {
         const l = h.links[Number(e.target.dataset.li)];
         if (l) l[e.target.dataset.lf] = e.target.value;
+      } else if (e.target.dataset.vf && e.target.dataset.vi != null) {
+        const v = h.videos[Number(e.target.dataset.vi)];
+        if (v) v[e.target.dataset.vf] = e.target.value;
       }
     });
     wrap.addEventListener('click', (e) => {
@@ -874,6 +920,8 @@
       const t = e.target.closest && e.target.closest('button');
       if (t) {
         if (t.id === 'hlf-add-photo') { h.photos.push({ url: '', caption: '' }); renderHlForm(); }
+        else if (t.id === 'hlf-add-video') { h.videos.push({ url: '', caption: '' }); renderHlForm(); }
+        else if (t.dataset.hlVdel != null) { h.videos.splice(Number(t.dataset.hlVdel), 1); renderHlForm(); }
         else if (t.id === 'hlf-add-quote') { h.quotes.push({ text: '', attribution: '' }); renderHlForm(); }
         else if (t.id === 'hlf-add-link') { h.links.push({ label: '', url: '' }); renderHlForm(); }
         else if (t.id === 'hlf-done') { hlState.edit = null; renderHlList(); renderHlForm(); }
@@ -886,6 +934,9 @@
       const t = e.target;
       if (t && t.dataset && t.dataset.hlUpload != null && t.files && t.files[0]) {
         hlUpload(t.files[0], Number(t.dataset.hlUpload));
+        t.value = '';
+      } else if (t && t.dataset && t.dataset.hlVupload != null && t.files && t.files[0]) {
+        hlUploadVideo(t.files[0], Number(t.dataset.hlVupload));
         t.value = '';
       }
     });

@@ -124,6 +124,7 @@ HIGHLIGHT_SCHEMA = {
     "photos": {"type": "textarea", "pos": 5, "display_name": "Photos (one per line: url | caption)"},
     "quotes": {"type": "textarea", "pos": 6, "display_name": "Testimonials / quotes (one per line: quote | attribution)"},
     "links": {"type": "textarea", "pos": 7, "display_name": "Links (one per line: label | https://…)"},
+    "videos": {"type": "textarea", "pos": 8, "display_name": "Videos (one per line: url | caption)"},
 }
 
 PRINT_ORDERS_SCHEMA = {

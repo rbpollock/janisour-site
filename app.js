@@ -1752,6 +1752,9 @@
       (qt.attribution ? '<cite>' + esc(qt.attribution) + '</cite>' : '') + '</blockquote>').join('');
     const links = (h.links || []).map((l) =>
       '<a class="hl-link" href="' + esc(l.url) + '" target="_blank" rel="noopener">' + esc(l.label || l.url) + ' ↗</a>').join('');
+    const videos = (h.videos || []).map((v) =>
+      '<figure class="hl-video"><video controls playsinline preload="metadata" src="' + esc(v.url) + '"></video>' +
+      (v.caption ? '<figcaption>' + esc(v.caption) + '</figcaption>' : '') + '</figure>').join('');
     return '<div class="hl-sheet" role="dialog" aria-modal="true" aria-label="' + esc(h.title || 'Highlight') + '">' +
       '<div class="hl-hero">' +
         '<button class="hl-close" id="hl-close" type="button" aria-label="Close highlight">×</button>' +
@@ -1763,6 +1766,7 @@
         (h.description ? '<div class="hl-desc">' + esc(h.description) + '</div>' : '') +
         (links ? '<div class="hl-links">' + links + '</div>' : '') +
         (photos ? '<div class="hl-photos-wrap"><h3 class="hl-photos-head">Photos</h3><div class="hl-photos">' + photos + '</div></div>' : '') +
+        (videos ? '<div class="hl-videos-wrap"><h3 class="hl-photos-head">Video</h3><div class="hl-videos">' + videos + '</div></div>' : '') +
         (quotes ? '<div class="hl-quotes"><h3>Selected words</h3>' + quotes + '</div>' : '') +
       '</div>' +
     '</div>';

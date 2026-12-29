@@ -207,14 +207,16 @@ it through the Storyblok Content API.
 - **Highlights / awards / accomplishments** live in the `organisation`
   story as `highlights` — an ordered list of `highlight` bloks with `slug`,
   `title`, `date`, `short`, `description`, `photos` (`url | caption` per
-  line), `quotes` (`quote | attribution` per line) and `links`
-  (`label | url` per line). The normalised list is exposed to the site as
+  line), `videos` (`url | caption` per line — MP4/WebM rendered with
+  `<video controls playsinline>`), `quotes` (`quote | attribution` per line)
+  and `links` (`label | url` per line). The normalised list is exposed to the site as
   `meta.organization.highlights`. Managed in `/admin` → **Highlights** (add,
   edit, reorder, remove, upload or paste photos; saving writes the bloks to
   Storyblok). Photo upload goes through `POST /api/organization` with
   `{"action":"upload_asset","filename":"…","data_url":"data:image/…;base64,…"}`
-  (admin session; server compresses client-side to ≤1800 px JPEG, signs a
-  Storyblok asset upload and returns `{url}`).
+  (admin session; server compresses photos client-side to ≤1800 px JPEG,
+  also accepts an MP4 data URL up to ~3 MB, signs a Storyblok asset upload and
+  returns `{url}`; larger videos can be pasted as hosted URLs in the editor).
 - **Highlights on the site:** `/highlights` is a top-level page (linked from
   the gallery nav) listing every highlight; clicking a card opens the
   highlight detail sheet (`?highlight=<slug>` deep links work on both pages).

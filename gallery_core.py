@@ -239,6 +239,12 @@ def _clean_highlights(raw):
                 url = _hl_safe_url(ph.get("url"))
                 if url:
                     photos.append({"url": url, "caption": str(ph.get("caption") or "").strip()[:160]})
+        videos = []
+        for vd in (item.get("videos") or [])[:8]:
+            if isinstance(vd, dict):
+                vurl = _hl_safe_url(vd.get("url"))
+                if vurl:
+                    videos.append({"url": vurl, "caption": str(vd.get("caption") or "").strip()[:160]})
         quotes = []
         for qt in (item.get("quotes") or [])[:30]:
             if isinstance(qt, dict):
@@ -258,6 +264,7 @@ def _clean_highlights(raw):
             "short": str(item.get("short") or "").strip()[:280],
             "description": str(item.get("description") or "").strip()[:8000],
             "photos": photos,
+            "videos": videos,
             "quotes": quotes,
             "links": links,
         })
@@ -275,6 +282,10 @@ def _sb_highlights_from_bloks(bloks):
         for line in _sb_lines(b.get("photos")):
             url, sep, cap = line.partition("|")
             photos.append({"url": url.strip(), "caption": cap.strip() if sep else ""})
+        videos = []
+        for line in _sb_lines(b.get("videos")):
+            url, sep, cap = line.partition("|")
+            videos.append({"url": url.strip(), "caption": cap.strip() if sep else ""})
         quotes = []
         for line in _sb_lines(b.get("quotes")):
             text, sep, attr = line.partition("|")
@@ -292,6 +303,7 @@ def _sb_highlights_from_bloks(bloks):
             "short": b.get("short"),
             "description": b.get("description"),
             "photos": photos,
+            "videos": videos,
             "quotes": quotes,
             "links": links,
         })
@@ -312,6 +324,9 @@ def _highlights_to_bloks(highlights):
             "photos": "\n".join(
                 (p.get("url") or "") + (" | " + p.get("caption") if p.get("caption") else "")
                 for p in (h.get("photos") or []) if p.get("url")),
+            "videos": "\n".join(
+                (v.get("url") or "") + (" | " + v.get("caption") if v.get("caption") else "")
+                for v in (h.get("videos") or []) if v.get("url")),
             "quotes": "\n".join(
                 (q.get("text") or "") + (" | " + q.get("attribution") if q.get("attribution") else "")
                 for q in (h.get("quotes") or []) if q.get("text")),
@@ -1356,20 +1371,20 @@ def _storyblok_upload_asset(filename, content_type, raw_bytes):
 
 
 def _handle_asset_upload(payload, use_storyblok):
-    """Admin action: upload a base64 data-URL image for a highlight photo."""
-    m = re.match(r"^data:(image/(?:jpeg|jpg|png|webp));base64,(.+)$", str(payload.get("data_url") or ""), re.S)
+    """Admin action: upload a base64 data-URL image or MP4 for a highlight."""
+    m = re.match(r"^data:((?:image/(?:jpeg|jpg|png|webp))|video/mp4);base64,(.+)$", str(payload.get("data_url") or ""), re.S)
     if not m:
-        return False, "Unsupported image. Use a JPG, PNG or WebP photo."
+        return False, "Unsupported file. Use a JPG, PNG, WebP photo or an MP4 video."
     mime = m.group(1).replace("image/jpg", "image/jpeg")
     try:
         raw = base64.b64decode(m.group(2), validate=False)
     except Exception:
-        return False, "Could not decode the uploaded image."
+        return False, "Could not decode the uploaded file."
     if len(raw) > 3 * 1024 * 1024:
-        return False, "Image is too large — keep it under 3 MB after compression."
+        return False, "File is too large — images should be under 3 MB after compression and videos under 3 MB (paste a hosted URL for larger videos)."
     if not raw:
-        return False, "Empty image file."
-    ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}[mime]
+        return False, "Empty file."
+    ext = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "video/mp4": "mp4"}[mime]
     base = _hl_slug(re.sub(r"\.[A-Za-z0-9]+$", "", str(payload.get("filename") or "highlight")), "highlight")
     name = "%s-%s.%s" % (base[:50], uuid.uuid4().hex[:8], ext)
     if use_storyblok and _management_token():
@@ -1379,7 +1394,7 @@ def _handle_asset_upload(payload, use_storyblok):
         except Exception as exc:  # noqa: BLE001
             return False, str(exc)[:300]
     if IS_VERCEL:
-        return False, "Set STORYBLOK_PERSONAL_TOKEN to upload photos."
+        return False, "Set STORYBLOK_PERSONAL_TOKEN to upload media."
     try:
         hdir = os.path.join(DATA, "hl")
         os.makedirs(hdir, exist_ok=True)
