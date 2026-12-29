@@ -101,9 +101,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _json(self, payload, status=200, cache="no-store"):
+    def _json(self, payload, status=200, cache="no-store", extra_headers=None):
         self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                   "application/json; charset=utf-8", cache)
+                   "application/json; charset=utf-8", cache, extra_headers=extra_headers)
 
     def _error(self, status, message):
         self._json({"ok": False, "error": message}, status=status)
@@ -142,12 +142,31 @@ class Handler(BaseHTTPRequestHandler):
         if body is None:
             return self._error(400, "Invalid JSON body.")
         try:
+            cookie = self.headers.get("Cookie")
+            session = core.get_admin_session(cookie)
             if path == "/api/about":
-                ok, res = core.save_about(body)
-                return self._json(res if ok else {"ok": False, "error": res}, status=200 if ok else 400)
+                ok, res = core.save_about(body, session=session)
+                status = 200 if ok else (401 if core.is_auth_error(res) else 400)
+                return self._json(res if ok else {"ok": False, "error": res}, status=status)
             if path == "/api/organization":
-                ok, res = core.save_organization(body)
-                return self._json(res if ok else {"ok": False, "error": res}, status=200 if ok else 400)
+                ok, res = core.save_organization(body, session=session)
+                status = 200 if ok else (401 if core.is_auth_error(res) else 400)
+                return self._json(res if ok else {"ok": False, "error": res}, status=status)
+            if path == "/api/admin/nonce":
+                ok, res = core.admin_login_challenge(body.get("address"))
+                return self._json(res if ok else {"ok": False, "error": res}, status=200 if ok else 403)
+            if path == "/api/admin/session":
+                ok, res = core.admin_login_verify(body)
+                if not ok:
+                    return self._json({"ok": False, "error": res if isinstance(res, str) else "Sign-in failed."}, status=401)
+                secure = (self.headers.get("X-Forwarded-Proto") or "") == "https"
+                token = res.pop("session", "")
+                headers = [("Set-Cookie", core.admin_cookie_header(token, secure))] if token else []
+                return self._json(res, status=200, extra_headers=headers)
+            if path == "/api/admin/logout":
+                secure = (self.headers.get("X-Forwarded-Proto") or "") == "https"
+                return self._json({"ok": True}, status=200,
+                                  extra_headers=[("Set-Cookie", core.admin_clear_cookie_header(secure))])
             if path == "/api/print/quote":
                 res = core.quote_print(body)
                 return self._json(res, status=200 if res.get("ok") else 400)
@@ -167,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/catalog":
                 return self._json(core.get_catalog())
             if path == "/api/admin/config":
-                return self._json(core.get_admin_config())
+                return self._json(core.get_admin_config(self.headers.get("Cookie")))
             if path == "/api/about":
                 return self._json(core.get_about())
             if path == "/api/organization":

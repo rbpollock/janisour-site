@@ -6,7 +6,7 @@ import { Buffer as NodeBuffer } from "buffer";
 import processShim from "process";
 import { TezosToolkit, MichelsonMap } from "@taquito/taquito";
 import { BeaconWallet, BeaconEvent } from "@taquito/beacon-wallet";
-import { NetworkType, PermissionScope } from "@airgap/beacon-sdk";
+import { NetworkType, PermissionScope, SigningType } from "@airgap/beacon-sdk";
 import { BrowserProvider } from "ethers";
 
 // Beacon and matrix-js-sdk expect Node globals; the bundle targets the browser.
@@ -135,7 +135,9 @@ async function buyObjkt(p) {
   if (!state.tez) throw new Error("Connect a Tezos wallet first");
   const amount = Math.max(1, Number(p.amount || 1));
   const total = Number(p.priceMutez) * amount;
-  const c = await Tezos.contract.at(p.marketplace || p.contract);
+  // Taquito v25: operations signed by a wallet provider must go through the
+  // Wallet API (Tezos.wallet.at). Tezos.contract.at only works with a local signer.
+  const c = await Tezos.wallet.at(p.marketplace || p.contract);
   let op;
   if (p.marketplace === OBJKT_V2) {
     op = await c.methodsObject
@@ -153,12 +155,37 @@ async function buyObjkt(p) {
       })
       .send({ amount: total, mutez: true });
   }
+  const hash = op.opHash || op.hash;
   let confirmed = false;
   try {
     await op.confirmation(1, 120);
     confirmed = true;
   } catch (e) { /* wallet may return before indexing; hash is still valid */ }
-  return { hash: op.hash, opHash: op.opHash, confirmed };
+  return { hash, opHash: hash, confirmed };
+}
+
+/** Sign an admin login payload (TZIP-10 MICHELINE hex, starting with 05) with the connected Tezos wallet. */
+async function signAdminPayload(payload) {
+  const b = await getBeacon();
+  const acct = await b.getActiveAccount();
+  if (!acct || !acct.address) throw new Error("Connect a Tezos wallet first");
+  const client = b.client;
+  if (!client || typeof client.requestSignPayload !== "function") {
+    throw new Error("This wallet does not support message signing");
+  }
+  let res;
+  try {
+    res = await client.requestSignPayload({ payload: String(payload || ""), signingType: SigningType.MICHELINE });
+  } catch (e) {
+    const msg = String((e && (e.message || e.description)) || e);
+    if (/scope|permission|not granted/i.test(msg)) {
+      throw new Error("This wallet session cannot sign yet — disconnect and reconnect the wallet to grant the sign permission.");
+    }
+    throw e;
+  }
+  const sig = res && (res.signature || res.sig);
+  if (!sig) throw new Error("Wallet returned no signature");
+  return { address: acct.address, signature: sig, publicKey: acct.publicKey || null };
 }
 
 async function connectEvm() {
@@ -197,6 +224,7 @@ async function restore() {
 window.JanisWallet = {
   connectTezos,
   disconnectTezos,
+  signAdminPayload,
   buyObjkt,
   connectEvm,
   disconnectEvm,

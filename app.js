@@ -833,7 +833,7 @@
     if (S.walletScript) return S.walletScript;
     S.walletScript = new Promise((resolve, reject) => {
       const s = document.createElement('script');
-      s.src = '/vendor/janis-wallet.js?v=4';
+      s.src = '/vendor/janis-wallet.js?v=6';
       s.async = true;
       s.onload = () => {
         if (!window.JanisWallet) { reject(new Error('Wallet bundle missing')); return; }

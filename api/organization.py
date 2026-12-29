@@ -49,5 +49,6 @@ class handler(BaseHTTPRequestHandler):
         body = _body(self)
         if body is None:
             return _send(self, 400, {"ok": False, "error": "Invalid JSON body."})
-        ok, res = core.save_organization(body)
-        _send(self, 200 if ok else 400, res if ok else {"ok": False, "error": res})
+        ok, res = core.save_organization(body, session=core.get_admin_session(self.headers.get('Cookie')))
+        status = 200 if ok else (401 if core.is_auth_error(res) else 400)
+        _send(self, status, res if ok else {"ok": False, "error": res})

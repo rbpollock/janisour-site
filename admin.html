@@ -60,6 +60,9 @@
     .adm-kpi b { font-weight: 400; font-size: 22px; letter-spacing: 0; }
     pre.adm-log { background: #111; color: #d8d8d8; padding: 12px; font: 11px/1.5 "SFMono-Regular", Consolas, monospace; overflow: auto; max-height: 260px; white-space: pre-wrap; }
     .adm-tag { display: inline-block; padding: 2px 7px; border: 1px solid rgba(17, 17, 17, 0.3); font-size: 9px; letter-spacing: 0.12em; text-transform: uppercase; }
+    .adm-auth-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 12px 0 0; }
+    .adm-auth-ok { color: #166534; }
+    .adm-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #e8f5ec; color: #166534; font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; }
     [hidden] { display: none !important; }
     @media (max-width: 640px) { .adm-grid { grid-template-columns: 1fr; } .adm-kpis { grid-template-columns: 1fr 1fr; } }
   </style>
@@ -80,6 +83,8 @@
 
   <main class="adm-wrap">
     <div id="adm-session" class="adm-source" style="margin-bottom:14px"></div>
+
+    <div id="adm-auth" class="adm-card" hidden></div>
 
     <div id="adm-callout" class="adm-card" hidden></div>
 
@@ -114,7 +119,7 @@
           <span class="adm-status" id="about-status"></span>
         </div>
       </form>
-      <p class="adm-note">Content is managed in Storyblok (space <code>297555447568250</code>): the <code>about</code> story drives this panel when <code>STORYBLOK_TOKEN</code> is set, and this local form is only used when running the dev server without a token. Fields: title, name, handle, tagline, paragraphs (blank line between), links (label + url blocks), contact, footer.</p>
+      <p class="adm-note">Content lives in Storyblok (space <code>297555447568250</code>, story <code>about</code>). When an admin wallet is signed in (see the panel at the top), saving this form writes directly to that story through the Storyblok Management API and publishes it. Without a signed-in admin it is read-only — use the Storyblok editor link above.</p>
     </section>
 
     <!-- ORGANISATION -->
@@ -143,12 +148,20 @@
             <select id="df-sale"><option value="0">All works</option><option value="1">For sale only</option></select></div>
         </div>
       </div>
+      <div class="adm-card">
+        <h3>Admin wallets</h3>
+        <div class="adm-grid">
+          <div class="adm-field"><label for="org-admin-tez">Tezos admins — one tz… address per line</label><textarea id="org-admin-tez" rows="4" spellcheck="false"></textarea></div>
+          <div class="adm-field"><label for="org-admin-eth">Ethereum admins — one 0x… address per line</label><textarea id="org-admin-eth" rows="4" spellcheck="false"></textarea></div>
+        </div>
+        <p class="adm-note">These wallets see the Admin link on the wall and can sign in here to edit content — so an admin can add other admins right from this page. Keep at least one address.</p>
+      </div>
       <div class="adm-actions">
         <button class="adm-btn" id="org-save">Save organisation</button>
         <span class="adm-status" id="org-status"></span>
       </div>
       </div>
-      <p class="adm-note">Managed in Storyblok? Edit the <code>organisation</code> story in space <code>297555447568250</code>: <code>collection_order</code>, <code>collection_renames</code>, <code>hidden_collections</code> (one slug per line), <code>default_platform</code>, <code>default_collection</code>, <code>default_sort</code>, <code>default_sale</code>, and the admin wallet list (<code>admin_tezos</code> / <code>admin_ethereum</code>, one address per line).</p>
+      <p class="adm-note">Stored in the Storyblok <code>organisation</code> story (space <code>297555447568250</code>). Signed-in admins can save this form directly — it writes <code>collection_order</code>, <code>collection_renames</code>, <code>hidden_collections</code>, the default filter and the admin wallet lists (<code>admin_tezos</code> / <code>admin_ethereum</code>) and publishes immediately. Without sign-in it is read-only; use the Storyblok editor.</p>
     </section>
 
     <!-- PRINT -->

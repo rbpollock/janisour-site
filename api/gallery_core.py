@@ -8,15 +8,21 @@ editorial organisation (data/organization.json), serves the About content
 quotes/orders (Prodigi adapter when PRINT_PROVIDER=prodigi + PRODIGI_API_KEY,
 otherwise a local "studio" request log).
 """
+import base64
+import copy
+import hashlib
+import hmac
 import json
 import os
 import random
+import secrets
 import re
 import string
 import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -191,12 +197,8 @@ def _sb_lines(value):
     return [ln.strip() for ln in re.split(r"\n+", value) if ln.strip()]
 
 
-def _storyblok_organization():
-    """Map the Storyblok `organisation` story onto data/organization.json shape."""
-    slug = os.environ.get("STORYBLOK_ORG_SLUG", "organisation")
-    story = _storyblok_story(slug) or (_storyblok_story("organization") if slug == "organisation" else None)
-    if not story:
-        return None
+def _sb_map_org(story):
+    """Map a Storyblok `organisation` story onto the organization.json shape."""
     c = story.get("content") or {}
     order = _sb_lines(c.get("collection_order"))
     hidden = _sb_lines(c.get("hidden_collections"))
@@ -214,7 +216,7 @@ def _storyblok_organization():
     sale = c.get("default_sale")
     if isinstance(sale, str):
         sale = sale.strip().lower() in ("true", "1", "yes", "on")
-    org = {
+    return {
         "collection_order": order,
         "collection_renames": renames,
         "hidden_collections": hidden,
@@ -229,7 +231,12 @@ def _storyblok_organization():
         "admin_tezos": _sb_lines(c.get("admin_tezos")),
         "admin_ethereum": [a.lower() for a in _sb_lines(c.get("admin_ethereum"))],
     }
-    return org
+
+
+def _storyblok_organization():
+    slug = os.environ.get("STORYBLOK_ORG_SLUG", "organisation")
+    story = _storyblok_story(slug) or (_storyblok_story("organization") if slug == "organisation" else None)
+    return _sb_map_org(story) if story else None
 
 
 def get_organization():
@@ -336,10 +343,7 @@ def _richtext_paragraphs(node, out=None):
     return out
 
 
-def _storyblok_about():
-    story = _storyblok_story(os.environ.get("STORYBLOK_ABOUT_SLUG", "about"))
-    if not story:
-        return None
+def _sb_map_about(story):
     content = story.get("content") or {}
     about = {
         "title": content.get("title") or "About",
@@ -368,6 +372,11 @@ def _storyblok_about():
     return about
 
 
+def _storyblok_about():
+    story = _storyblok_story(os.environ.get("STORYBLOK_ABOUT_SLUG", "about"))
+    return _sb_map_about(story) if story else None
+
+
 def get_about():
     sb = _storyblok_cached("sb_about", _storyblok_about)
     if sb:
@@ -385,17 +394,490 @@ def get_about():
     return about
 
 
+# ----------------------------------------------------- wallet-signed admin auth
+_B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_EDPK_PREFIX = bytes([13, 15, 37, 217])
+_ED25519_SIG_PREFIX = bytes([9, 245, 205, 134, 18])
+_GENERIC_SIG_PREFIX = bytes([4, 130, 43])
+_TZ1_PREFIX = bytes([6, 161, 159])
+_ADMIN_COOKIE = "janis_admin"
+_SESSION_TTL = 12 * 3600
+_CHALLENGE_TTL = 300
+
+# Ed25519 curve constants (RFC 8032)
+_ED_P = 2 ** 255 - 19
+_ED_L = 2 ** 252 + 27742317777372353535851937790883648493
+_ED_D = -121665 * pow(121666, _ED_P - 2, _ED_P) % _ED_P
+_ED_I = pow(2, (_ED_P - 1) // 4, _ED_P)
+
+
+def _b58decode(text):
+    n = 0
+    for ch in text:
+        n = n * 58 + _B58_ALPHABET.index(ch)
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    pad = len(text) - len(text.lstrip("1"))
+    return b"\x00" * pad + raw
+
+
+def _b58encode(data):
+    n = int.from_bytes(data, "big")
+    out = ""
+    while n:
+        n, r = divmod(n, 58)
+        out = _B58_ALPHABET[r] + out
+    pad = len(data) - len(data.lstrip(b"\x00"))
+    return "1" * pad + out
+
+
+def _b58check_decode(text):
+    raw = _b58decode(text or "")
+    if len(raw) < 5:
+        raise ValueError("Invalid base58check value")
+    check = hashlib.sha256(hashlib.sha256(raw[:-4]).digest()).digest()[:4]
+    if check != raw[-4:]:
+        raise ValueError("Invalid base58check checksum")
+    return raw[:-4]
+
+
+def _blake2b(data, size=32):
+    return hashlib.blake2b(data, digest_size=size).digest()
+
+
+def _ed25519_xrecover(y):
+    xx = (y * y - 1) * pow(_ED_D * y * y + 1, _ED_P - 2, _ED_P) % _ED_P
+    x = pow(xx, (_ED_P + 3) // 8, _ED_P)
+    if (x * x - xx) % _ED_P != 0:
+        x = (x * _ED_I) % _ED_P
+    if x % 2 != 0:
+        x = _ED_P - x
+    return x
+
+
+_ED_BY = 4 * pow(5, _ED_P - 2, _ED_P) % _ED_P
+_ED_B = (_ed25519_xrecover(_ED_BY), _ED_BY)
+
+
+def _ed_add(p1, p2):
+    x1, y1 = p1
+    x2, y2 = p2
+    x3 = (x1 * y2 + x2 * y1) * pow(1 + _ED_D * x1 * x2 * y1 * y2, _ED_P - 2, _ED_P)
+    y3 = (y1 * y2 + x1 * x2) * pow(1 - _ED_D * x1 * x2 * y1 * y2, _ED_P - 2, _ED_P)
+    return (x3 % _ED_P, y3 % _ED_P)
+
+
+def _ed_scalarmult(point, e):
+    out = (0, 1)
+    addend = point
+    while e:
+        if e & 1:
+            out = _ed_add(out, addend)
+        addend = _ed_add(addend, addend)
+        e >>= 1
+    return out
+
+
+def _ed_decodepoint(data):
+    y = int.from_bytes(data, "little") & ((1 << 255) - 1)
+    x = _ed25519_xrecover(y)
+    if (x & 1) != (data[31] >> 7):
+        x = _ED_P - x
+    point = (x, y)
+    if (-x * x + y * y - 1 - _ED_D * x * x * y * y) % _ED_P != 0:
+        raise ValueError("Point is not on the ed25519 curve")
+    return point
+
+
+def _ed25519_verify(pk, msg, sig):
+    if len(pk) != 32 or len(sig) != 64:
+        return False
+    try:
+        a_pt = _ed_decodepoint(pk)
+        r_pt = _ed_decodepoint(sig[:32])
+    except ValueError:
+        return False
+    s_int = int.from_bytes(sig[32:], "little")
+    if s_int >= _ED_L:
+        return False
+    h = int.from_bytes(hashlib.sha512(sig[:32] + pk + msg).digest(), "little")
+    return _ed_scalarmult(_ED_B, s_int) == _ed_add(r_pt, _ed_scalarmult(a_pt, h))
+
+
+def _is_tz_address(address):
+    if not isinstance(address, str) or not re.match(r"^tz[123][1-9A-HJ-NP-Za-km-z]{33}$", address):
+        return False
+    try:
+        return len(_b58check_decode(address)) == 23
+    except ValueError:
+        return False
+
+
+def _tz1_from_edpk(pk_raw):
+    payload = _TZ1_PREFIX + _blake2b(pk_raw, 20)
+    check = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    return _b58encode(payload + check)
+
+
+def _tezos_manager_key(address):
+    rpc = os.environ.get("TEZOS_RPC") or "https://rpc.tzkt.io/mainnet"
+    status, data = curl_json("GET", "%s/chains/main/blocks/head/context/contracts/%s/manager_key" % (rpc.rstrip("/"), address), timeout=15)
+    if status == 200 and isinstance(data, str) and data.startswith(("edpk", "sppk", "p2pk")):
+        return data
+    return None
+
+
+def _admin_secret():
+    return os.environ.get("ADMIN_SECRET") or ""
+
+
+def _management_token():
+    return os.environ.get("STORYBLOK_PERSONAL_TOKEN") or os.environ.get("STORYBLOK_MANAGEMENT_TOKEN") or ""
+
+
+def admin_editing_available():
+    return content_source() == "storyblok" and bool(_management_token()) and bool(_admin_secret())
+
+
+def _b64url_encode(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _sign_token(payload):
+    secret = _admin_secret()
+    if not secret:
+        raise RuntimeError("ADMIN_SECRET is not configured")
+    body = _b64url_encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+    sig = hmac.new(secret.encode("utf-8"), ("v1." + body).encode("ascii"), hashlib.sha256).digest()
+    return "v1." + body + "." + _b64url_encode(sig)
+
+
+def _verify_token(token, purpose):
+    secret = _admin_secret()
+    if not secret or not isinstance(token, str) or token.count(".") != 2:
+        return None
+    prefix, body, sig_text = token.split(".", 2)
+    if prefix != "v1":
+        return None
+    expected = hmac.new(secret.encode("utf-8"), ("v1." + body).encode("ascii"), hashlib.sha256).digest()
+    try:
+        given = _b64url_decode(sig_text)
+        if not hmac.compare_digest(expected, given):
+            return None
+        payload = json.loads(_b64url_decode(body).decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(payload, dict) or payload.get("purpose") != purpose:
+        return None
+    try:
+        if int(payload.get("exp") or 0) < int(time.time()):
+            return None
+    except Exception:
+        return None
+    return payload
+
+
+def _parse_cookies(cookie_header):
+    out = {}
+    for part in (cookie_header or "").split(";"):
+        if "=" in part:
+            k, _, v = part.partition("=")
+            out[k.strip()] = v.strip()
+    return out
+
+
+def get_admin_session(cookie_header):
+    """Return the verified admin session payload from the request Cookie header."""
+    token = _parse_cookies(cookie_header).get(_ADMIN_COOKIE)
+    return _verify_token(token, "session") if token else None
+
+
+def admin_cookie_header(token, secure=True):
+    attrs = ["%s=%s" % (_ADMIN_COOKIE, token), "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=%d" % _SESSION_TTL]
+    if secure:
+        attrs.append("Secure")
+    return "; ".join(attrs)
+
+
+def admin_clear_cookie_header(secure=True):
+    attrs = ["%s=" % _ADMIN_COOKIE, "Path=/", "HttpOnly", "SameSite=Lax", "Max-Age=0"]
+    if secure:
+        attrs.append("Secure")
+    return "; ".join(attrs)
+
+
+def _admin_challenge_message(address, nonce, issued_at):
+    return ("Tezos Signed Message: janisour.com admin login\n"
+            "Address: %s\nNonce: %s\nIssued At: %s" % (address, nonce, issued_at))
+
+
+def admin_login_challenge(address):
+    if not admin_editing_available():
+        return False, "Inline editing is not enabled on this deployment (needs STORYBLOK_PERSONAL_TOKEN and ADMIN_SECRET)."
+    address = str(address or "").strip()
+    if not _is_tz_address(address):
+        return False, "Connect a Tezos (tz1) admin wallet to sign in."
+    if address not in get_admin_config().get("tezos", []):
+        return False, "This wallet is not on the admin allowlist."
+    nonce = secrets.token_hex(16)
+    issued_at = now_iso()
+    message = _admin_challenge_message(address, nonce, issued_at)
+    msg_bytes = message.encode("utf-8")
+    payload = "0501" + ("%08x" % len(msg_bytes)) + msg_bytes.hex()
+    exp = int(time.time()) + _CHALLENGE_TTL
+    token = _sign_token({"purpose": "challenge", "sub": address, "nonce": nonce, "iat": issued_at, "exp": exp})
+    return True, {
+        "ok": True,
+        "address": address,
+        "message": message,
+        "payload": payload,
+        "challenge": token,
+        "expires_in": _CHALLENGE_TTL,
+    }
+
+
+def admin_login_verify(body):
+    if not admin_editing_available():
+        return False, "Inline editing is not enabled on this deployment."
+    body = body if isinstance(body, dict) else {}
+    address = str(body.get("address") or "").strip()
+    challenge = str(body.get("challenge") or "")
+    signature = str(body.get("signature") or "").strip()
+    claim = _verify_token(challenge, "challenge")
+    if not claim or claim.get("sub") != address or not _is_tz_address(address):
+        return False, "Login challenge is invalid or expired — try signing in again."
+    if address not in get_admin_config().get("tezos", []):
+        return False, "This wallet is not on the admin allowlist."
+    if not address.startswith("tz1"):
+        return False, "Only tz1 (ed25519) admin wallets are supported for signing in right now."
+    # Public key: prefer the on-chain manager key; fall back to a client-supplied one if it matches the address.
+    pk_text = _tezos_manager_key(address)
+    try:
+        if pk_text:
+            pk_full = _b58check_decode(pk_text)
+            if pk_full[:4] != _EDPK_PREFIX:
+                return False, "On-chain public key type is not supported for sign-in."
+            pk_raw = pk_full[4:]
+        else:
+            pk_text = str(body.get("publicKey") or "").strip()
+            pk_full = _b58check_decode(pk_text)
+            if pk_full[:4] != _EDPK_PREFIX:
+                return False, "Public key type is not supported for sign-in."
+            pk_raw = pk_full[4:]
+        if _tz1_from_edpk(pk_raw) != address:
+            return False, "Public key does not match the admin address."
+        sig_full = _b58check_decode(signature)
+        if sig_full[:5] == _ED25519_SIG_PREFIX:
+            sig_raw = sig_full[5:]
+        elif sig_full[:3] == _GENERIC_SIG_PREFIX:
+            sig_raw = sig_full[3:]
+        else:
+            return False, "Unsupported signature format — reconnect with Temple or another Beacon wallet."
+        if len(sig_raw) != 64:
+            return False, "Invalid signature length."
+        message = _admin_challenge_message(address, claim.get("nonce") or "", claim.get("iat") or "")
+        msg_bytes = message.encode("utf-8")
+        payload = "0501" + ("%08x" % len(msg_bytes)) + msg_bytes.hex()
+        digest = _blake2b(bytes.fromhex(payload), 32)
+        if not _ed25519_verify(pk_raw, digest, sig_raw):
+            return False, "Signature verification failed."
+    except ValueError as exc:
+        return False, "Could not verify signature: %s" % exc
+    exp = int(time.time()) + _SESSION_TTL
+    token = _sign_token({"purpose": "session", "sub": address, "iat": now_iso(), "exp": exp})
+    return True, {
+        "ok": True,
+        "address": address,
+        "expires_at": datetime.fromtimestamp(exp, timezone.utc).isoformat(timespec="seconds"),
+        "session": token,
+    }
+
+
+def is_auth_error(res):
+    if not isinstance(res, str):
+        return False
+    return res.startswith("Sign in with") or "admin allowlist" in res
+
+
+# ----------------------------------------------- Storyblok Management API writes
+def _mapi_call(method, path, payload=None):
+    token = _management_token()
+    if not token:
+        return 0, {"error": "STORYBLOK_PERSONAL_TOKEN is not configured."}
+    space = os.environ.get("STORYBLOK_SPACE_ID") or "297555447568250"
+    url = "https://mapi.storyblok.com/v1/spaces/%s%s" % (space, path)
+    return curl_json(method, url, payload=payload, headers={"Authorization": token}, timeout=30)
+
+
+def _mapi_error(data, status):
+    if isinstance(data, dict):
+        msg = data.get("error") or data.get("message") or data.get("raw")
+        if msg:
+            return "Storyblok API error (%s): %s" % (status, str(msg)[:200])
+    return "Storyblok API error (%s)" % status
+
+
+def _sb_mapi_find_story(slug):
+    status, data = _mapi_call("GET", "/stories?per_page=100")
+    if status != 200 or not isinstance(data, dict):
+        raise RuntimeError(_mapi_error(data, status))
+    target = None
+    for story in data.get("stories") or []:
+        if isinstance(story, dict) and story.get("slug") == slug:
+            target = story
+            break
+    if not target:
+        raise RuntimeError("Story '%s' was not found in Storyblok." % slug)
+    status, full = _mapi_call("GET", "/stories/%s" % target["id"])
+    if status != 200 or not isinstance(full, dict) or not isinstance(full.get("story"), dict):
+        raise RuntimeError(_mapi_error(full, status))
+    return full["story"]
+
+
+def _sb_mapi_save_story(story, content, publish=True):
+    story_id = story.get("id")
+    if not story_id:
+        raise RuntimeError("Story has no id.")
+    name = story.get("name") or story.get("slug") or "Story"
+    slug = story.get("slug") or ""
+    status, data = _mapi_call("PUT", "/stories/%s" % story_id,
+                              {"story": {"name": name, "slug": slug, "content": content}})
+    if status not in (200, 201):
+        raise RuntimeError(_mapi_error(data, status))
+    if publish:
+        p_status, p_data = _mapi_call("GET", "/stories/%s/publish" % story_id)
+        if p_status not in (200, 201):
+            raise RuntimeError(_mapi_error(p_data, p_status))
+
+
+def _storyblok_save_about(payload):
+    slug = os.environ.get("STORYBLOK_ABOUT_SLUG", "about")
+    story = _sb_mapi_find_story(slug)
+    content = copy.deepcopy(story.get("content") or {})
+    for key in ("title", "name", "handle", "tagline", "contact", "footer"):
+        if key in payload and isinstance(payload[key], str):
+            content[key] = payload[key].strip()[:4000]
+    if "paragraphs" in payload:
+        paras = payload["paragraphs"]
+        if isinstance(paras, str):
+            paras = [p.strip() for p in re.split(r"\n\s*\n", paras) if p.strip()]
+        if isinstance(paras, list):
+            content["paragraphs"] = "\n\n".join(str(p).strip()[:4000] for p in paras if str(p).strip())
+    if "links" in payload and isinstance(payload["links"], list):
+        old_links = content.get("links") if isinstance(content.get("links"), list) else []
+        bloks = []
+        for i, link in enumerate(payload["links"]):
+            if not isinstance(link, dict):
+                continue
+            url = str(link.get("url", "")).strip()
+            if not url.startswith("http"):
+                continue
+            old = old_links[i] if i < len(old_links) and isinstance(old_links[i], dict) else {}
+            bloks.append({
+                "_uid": old.get("_uid") or uuid.uuid4().hex,
+                "component": "social_link",
+                "label": (str(link.get("label", "")).strip()[:120] or url),
+                "url": url[:500],
+            })
+        content["links"] = bloks
+    _sb_mapi_save_story(story, content, publish=True)
+    updated = {"content": content, "published_at": now_iso(), "updated_at": now_iso()}
+    with _LOCK:
+        _CACHE["sb_about"] = (time.time(), _sb_map_about(updated))
+    return True, get_about()
+
+
+def _clean_admin_addresses(value, kind):
+    if isinstance(value, str):
+        items = _sb_lines(value)
+    elif isinstance(value, list):
+        items = [str(v).strip() for v in value if str(v).strip()]
+    else:
+        return None
+    out = []
+    for addr in items:
+        if kind == "tezos":
+            if not _is_tz_address(addr):
+                raise ValueError("Not a valid Tezos address: %s" % addr[:60])
+            out.append(addr)
+        else:
+            low = addr.lower()
+            if not re.match(r"^0x[0-9a-f]{40}$", low):
+                raise ValueError("Not a valid Ethereum address: %s" % addr[:60])
+            out.append(low)
+    return list(dict.fromkeys(out))
+
+
+def _storyblok_save_organization(payload):
+    slug = os.environ.get("STORYBLOK_ORG_SLUG", "organisation")
+    story = _sb_mapi_find_story(slug)
+    content = copy.deepcopy(story.get("content") or {})
+    base = get_catalog()
+    all_slugs = {c["slug"] for c in (_read_json(CATALOG_PATH, {}).get("meta", {}).get("collections") or [])}
+    org = _sb_map_org(story)
+    if "collection_order" in payload and isinstance(payload["collection_order"], list):
+        order = [s for s in payload["collection_order"] if isinstance(s, str) and s in all_slugs]
+        for s in (c["slug"] for c in base["meta"]["collections"]):
+            if s not in order and s not in (payload.get("hidden_collections") or []):
+                order.append(s)
+        org["collection_order"] = order
+    if "hidden_collections" in payload and isinstance(payload["hidden_collections"], list):
+        org["hidden_collections"] = [s for s in payload["hidden_collections"] if isinstance(s, str) and s in all_slugs]
+    if "collection_renames" in payload and isinstance(payload["collection_renames"], dict):
+        org["collection_renames"] = {
+            k: str(v).strip()[:80] for k, v in payload["collection_renames"].items()
+            if isinstance(k, str) and k in all_slugs and str(v).strip()
+        }
+    if "default_filter" in payload and isinstance(payload["default_filter"], dict):
+        df = org.get("default_filter") or {}
+        for key, allowed in (("platform", {"all", "objkt", "transient"}),
+                             ("sort", {"newest", "oldest", "az", "price_asc", "price_desc"})):
+            if payload["default_filter"].get(key) in allowed:
+                df[key] = payload["default_filter"][key]
+        if isinstance(payload["default_filter"].get("sale"), bool):
+            df["sale"] = payload["default_filter"]["sale"]
+        if payload["default_filter"].get("collection") in all_slugs or payload["default_filter"].get("collection") == "all":
+            df["collection"] = payload["default_filter"]["collection"]
+        org["default_filter"] = df
+    content["collection_order"] = "\n".join(org.get("collection_order") or [])
+    content["collection_renames"] = "\n".join("%s | %s" % (k, v) for k, v in (org.get("collection_renames") or {}).items())
+    content["hidden_collections"] = "\n".join(org.get("hidden_collections") or [])
+    df = org.get("default_filter") or {}
+    content["default_platform"] = df.get("platform") or "all"
+    content["default_collection"] = df.get("collection") or "all"
+    content["default_sort"] = df.get("sort") or "newest"
+    content["default_sale"] = bool(df.get("sale"))
+    try:
+        new_tez = _clean_admin_addresses(payload["admin_tezos"], "tezos") if "admin_tezos" in payload else org.get("admin_tezos") or []
+        new_evm = _clean_admin_addresses(payload["admin_ethereum"], "ethereum") if "admin_ethereum" in payload else org.get("admin_ethereum") or []
+    except ValueError as exc:
+        return False, str(exc)
+    if not new_tez and not new_evm:
+        return False, "Keep at least one admin wallet."
+    content["admin_tezos"] = "\n".join(new_tez)
+    content["admin_ethereum"] = "\n".join(new_evm)
+    _sb_mapi_save_story(story, content, publish=True)
+    updated = {"content": content, "published_at": now_iso(), "updated_at": now_iso()}
+    with _LOCK:
+        _CACHE["sb_org"] = (time.time(), _sb_map_org(updated))
+    return True, get_organization()
+
+
 # -------------------------------------------------------------------- admin
 def _env_list(name):
     return [x.strip() for x in (os.environ.get(name) or "").split(",") if x.strip()]
 
 
-def get_admin_config():
-    """Editor wallet allowlist + content source info for the /admin shortcut.
+def get_admin_config(cookie_header=None):
+    """Editor wallet allowlist + content source + admin session info for /admin.
 
     Allowlist sources, merged in order: Storyblok organisation story fields
     `admin_tezos` / `admin_ethereum` (so admins can add other admins by editing
-    the story), then data/admins.json, then ADMIN_TEZ / ADMIN_EVM env vars.
+    the story or the inline Organisation form), then data/admins.json, then
+    ADMIN_TEZ / ADMIN_EVM env vars.
     """
     file_cfg = _read_json(ADMINS_PATH, {}) or {}
     sb_tez, sb_evm = [], []
@@ -411,13 +893,21 @@ def get_admin_config():
            + [a.lower() for a in _env_list("ADMIN_EVM")])
     source = content_source()
     space = os.environ.get("STORYBLOK_SPACE_ID") or "297555447568250"
+    editing = admin_editing_available()
+    session = get_admin_session(cookie_header) if source == "storyblok" else None
+    authed = bool(session) if source == "storyblok" else True
+    writable = source == "local" or (editing and bool(session))
     return {
         "tezos": list(dict.fromkeys(tez)),
         "ethereum": list(dict.fromkeys(evm)),
         "backend": source,
-        "writable": source == "local",
-        "auth_required": False,
-        "authed": True,
+        "writable": writable,
+        "editing": editing,
+        "auth_required": bool(source == "storyblok" and editing),
+        "authed": authed,
+        "admin_address": (session or {}).get("sub") if source == "storyblok" else None,
+        "session_expires_at": (datetime.fromtimestamp(int(session["exp"]), timezone.utc).isoformat(timespec="seconds")
+                               if session else None),
         "storyblok": source == "storyblok",
         "storyblok_space": space if source == "storyblok" else "",
         "storyblok_editor": ("https://app.storyblok.com/#!/me/spaces/%s/stories" % space) if source == "storyblok" else "",
@@ -425,12 +915,21 @@ def get_admin_config():
     }
 
 
-def save_about(payload):
+def save_about(payload, session=None):
     if not isinstance(payload, dict):
         return False, "Expected a JSON object."
     source = content_source()
     if source == "storyblok":
-        return False, "Content is managed in Storyblok — edit the About story there."
+        if not admin_editing_available():
+            return False, "Inline editing is not enabled on this deployment — edit the About story in Storyblok."
+        if not session or session.get("purpose") != "session":
+            return False, "Sign in with your admin wallet to edit content."
+        if session.get("sub") not in get_admin_config().get("tezos", []):
+            return False, "This wallet is no longer on the admin allowlist."
+        try:
+            return _storyblok_save_about(payload)
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)[:300]
     if source == "readonly":
         return False, "This deployment is read-only. Set STORYBLOK_TOKEN to manage content in Storyblok."
     current = _read_json(ABOUT_PATH, {}) or {}
@@ -456,12 +955,21 @@ def save_about(payload):
     return True, get_about()
 
 
-def save_organization(payload):
+def save_organization(payload, session=None):
     if not isinstance(payload, dict):
         return False, "Expected a JSON object."
     source = content_source()
     if source == "storyblok":
-        return False, "Organisation is managed in Storyblok — edit the organisation story there."
+        if not admin_editing_available():
+            return False, "Inline editing is not enabled on this deployment — edit the organisation story in Storyblok."
+        if not session or session.get("purpose") != "session":
+            return False, "Sign in with your admin wallet to edit content."
+        if session.get("sub") not in get_admin_config().get("tezos", []):
+            return False, "This wallet is no longer on the admin allowlist."
+        try:
+            return _storyblok_save_organization(payload)
+        except Exception as exc:  # noqa: BLE001
+            return False, str(exc)[:300]
     if source == "readonly":
         return False, "This deployment is read-only. Set STORYBLOK_TOKEN to manage content in Storyblok."
     base = get_catalog()

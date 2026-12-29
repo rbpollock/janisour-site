@@ -25,6 +25,159 @@
   let adminCfg = null;
   let currentTab = 'about';
   const shortAddr = (a) => (a && a.length > 12 ? a.slice(0, 6) + '…' + a.slice(-4) : a || '');
+  let walletState = { tez: null, evm: null };
+  let walletWired = false;
+  let walletScriptPromise = null;
+
+  function canEdit() {
+    const c = adminCfg || {};
+    if (c.backend === 'local' && c.writable !== false) return true;
+    return c.backend === 'storyblok' && !!c.editing && !!c.authed;
+  }
+
+  function loadWalletScript() {
+    if (window.JanisWallet) return Promise.resolve();
+    if (walletScriptPromise) return walletScriptPromise;
+    walletScriptPromise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = '/vendor/janis-wallet.js?v=6';
+      s.async = true;
+      s.onload = () => (window.JanisWallet ? resolve() : reject(new Error('Wallet bundle missing')));
+      s.onerror = () => reject(new Error('Could not load the wallet bundle'));
+      document.head.appendChild(s);
+    });
+    return walletScriptPromise;
+  }
+
+  async function ensureWallet() {
+    await loadWalletScript();
+    if (!walletWired) {
+      walletWired = true;
+      try {
+        window.JanisWallet.onChange((st) => {
+          walletState = st || { tez: null, evm: null };
+          renderAuth();
+        });
+      } catch (e) { /* ignore */ }
+    }
+    try {
+      walletState = (await window.JanisWallet.restore()) || { tez: null, evm: null };
+    } catch (e) { /* ignore */ }
+    renderAuth();
+    return walletState;
+  }
+
+  async function refreshAdminState() {
+    await loadAdminConfig();
+    try { await loadAbout(); } catch (e) { /* ignore */ }
+    try { await loadOrganisation(); } catch (e) { /* ignore */ }
+    applyVisibility();
+  }
+
+  async function signOutAdmin() {
+    try { await postJSON('/api/admin/logout', {}); } catch (e) { /* ignore */ }
+    await refreshAdminState();
+  }
+
+  async function signInWithWallet(statusEl, btn) {
+    const c = adminCfg || {};
+    const address = walletState && walletState.tez && walletState.tez.address;
+    if (!address) { setStatus(statusEl, 'Connect an admin wallet first.', 'err'); return; }
+    if (!(c.tezos || []).includes(address)) {
+      setStatus(statusEl, 'This wallet is not on the admin allowlist.', 'err');
+      return;
+    }
+    if (!window.JanisWallet || typeof window.JanisWallet.signAdminPayload !== 'function') {
+      setStatus(statusEl, 'Wallet bundle is missing sign support — reload the page.', 'err');
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      setStatus(statusEl, 'Requesting a one-time challenge…');
+      const ch = await postJSON('/api/admin/nonce', { address });
+      setStatus(statusEl, 'Confirm the signature request in your wallet (free — not a transaction)…');
+      const signed = await window.JanisWallet.signAdminPayload(ch.payload);
+      setStatus(statusEl, 'Verifying signature…');
+      await postJSON('/api/admin/session', {
+        address,
+        challenge: ch.challenge,
+        signature: signed.signature,
+        publicKey: signed.publicKey || null,
+      });
+      setStatus(statusEl, 'Signed in ✓', 'ok');
+      await refreshAdminState();
+    } catch (err) {
+      setStatus(statusEl, String((err && err.message) || err), 'err');
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function renderAuth() {
+    const el = $('#adm-auth');
+    if (!el) return;
+    const c = adminCfg || {};
+    if (c.backend !== 'storyblok') {
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    el.hidden = false;
+    if (!c.editing) {
+      el.innerHTML = '<h3>Inline editing</h3>' +
+        '<p class="adm-note" style="margin:0">Saving from this page is not enabled on this deployment yet — add <code>STORYBLOK_PERSONAL_TOKEN</code> and <code>ADMIN_SECRET</code> to the project environment. You can still edit both stories in Storyblok' +
+        (c.storyblok_editor ? ' — <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '') + '.</p>';
+      return;
+    }
+    if (c.authed) {
+      el.innerHTML = '<h3>Inline editing · <span class="adm-pill">signed in</span></h3>' +
+        '<p class="adm-note" style="margin:0 0 10px">Signed in as <code>' + esc(c.admin_address || '') + '</code>' +
+        (c.session_expires_at ? ' · session until ' + esc(String(c.session_expires_at).replace('T', ' ').slice(0, 16)) + ' UTC' : '') +
+        '. Saving a form below writes to Storyblok and publishes immediately.</p>' +
+        '<div class="adm-auth-row"><button class="adm-btn alt" id="auth-signout" type="button">Sign out</button></div>';
+      const out = $('#auth-signout', el);
+      if (out) out.addEventListener('click', signOutAdmin);
+      return;
+    }
+    const tez = walletState && walletState.tez;
+    const addr = tez && tez.address;
+    const allowed = addr && (c.tezos || []).includes(addr);
+    let html = '<h3>Inline editing · admin sign-in</h3>' +
+      '<p class="adm-note" style="margin:0 0 4px">Editing from this page is wallet-gated. Connect an admin wallet and sign a one-time message (free, no transaction) to unlock the About and Organisation forms below — saves go straight to Storyblok via its Management API and publish immediately.</p>' +
+      '<div class="adm-auth-row">';
+    if (!addr) {
+      html += '<button class="adm-btn" id="auth-connect" type="button">Connect admin wallet</button>';
+    } else if (allowed) {
+      html += '<span class="adm-note" style="margin:0">Connected: <code>' + esc(addr) + '</code></span>' +
+        '<button class="adm-btn" id="auth-sign" type="button">Sign in as ' + esc(shortAddr(addr)) + '</button>';
+    } else {
+      html += '<span class="adm-note" style="margin:0">Connected wallet <code>' + esc(addr) + '</code> is not in the admin wallet list. Switch to an admin wallet in the wallet menu, or ask an admin to add this address.</span>';
+    }
+    html += '<span class="adm-status" id="auth-status"></span></div>';
+    el.innerHTML = html;
+    const status = $('#auth-status', el);
+    const connectBtn = $('#auth-connect', el);
+    if (connectBtn) {
+      connectBtn.addEventListener('click', async () => {
+        connectBtn.disabled = true;
+        setStatus(status, 'Loading wallet…');
+        try {
+          const st = await ensureWallet();
+          if (!(st && st.tez && st.tez.address)) {
+            setStatus(status, 'Approve the connection in your wallet…');
+            await window.JanisWallet.connectTezos();
+            walletState = window.JanisWallet.getState();
+          }
+          renderAuth();
+        } catch (err) {
+          setStatus(status, String((err && err.message) || err), 'err');
+          connectBtn.disabled = false;
+        }
+      });
+    }
+    const signBtn = $('#auth-sign', el);
+    if (signBtn) signBtn.addEventListener('click', () => signInWithWallet(status, signBtn));
+  }
+
 
   function applyVisibility() {
     TABS.forEach((t) => { $('#tab-' + t).hidden = t !== currentTab; });
@@ -55,16 +208,21 @@
 
   function toggleOrgEditor() {
     const c = adminCfg || {};
-    const editable = c.backend === 'local' && c.writable !== false;
+    const editable = canEdit();
     const editor = $('#org-editor');
     const ro = $('#org-readonly');
     if (editor) editor.hidden = !editable;
     if (ro) {
       ro.hidden = editable;
-      if (!editable && !ro.dataset.filled) {
-        ro.innerHTML = '<h3>Organisation is managed in Storyblok</h3><p class="adm-note" style="margin:0">Edit the <strong>organisation</strong> story in Storyblok space <strong>' +
-          esc(c.storyblok_space || '') + '</strong> to control collection order, renames, hidden collections and the default filter.' +
-          (c.storyblok_editor ? ' <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '') + '</p>';
+      if (!editable) {
+        ro.dataset.filled = '';
+        ro.innerHTML = '<h3>Organisation — read-only until you sign in</h3><p class="adm-note" style="margin:0">' +
+          (c.backend === 'storyblok'
+            ? (c.editing
+              ? 'Sign in with an admin wallet above to edit the <strong>organisation</strong> story here (collection order, renames, hidden collections, defaults and admin wallets).'
+              : 'Edit the <strong>organisation</strong> story in Storyblok space <strong>' + esc(c.storyblok_space || '') + '</strong> to control collection order, renames, hidden collections and the default filter.') +
+              (c.storyblok_editor ? ' <a class="adm-link" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '')
+            : 'This deployment is read-only — set STORYBLOK_TOKEN to manage content in Storyblok.') + '</p>';
       }
     }
   }
@@ -85,16 +243,28 @@
     if ((c.tezos || []).length) editors.push('Tezos ' + c.tezos.map(shortAddr).join(', '));
     if ((c.ethereum || []).length) editors.push('EVM ' + c.ethereum.map(shortAddr).join(', '));
     if (editors.length) parts.push('Editor wallets: <b>' + esc(editors.join(' · ')) + '</b>');
+    if (c.backend === 'storyblok' && c.editing) {
+      parts.push(c.authed
+        ? 'Editing: <b>signed in as ' + esc(shortAddr(c.admin_address || '')) + '</b>'
+        : 'Editing: <b>sign in with your admin wallet</b>');
+    }
     if (el) el.innerHTML = parts.join(' &nbsp;·&nbsp; ');
 
     const callout = $('#adm-callout');
     if (callout) {
       if (c.backend === 'storyblok') {
         callout.hidden = false;
-        callout.innerHTML = '<h3>Content is managed in Storyblok</h3>' +
-          '<p class="adm-note" style="margin:0 0 12px">Edit the <b>about</b> and <b>organisation</b> stories in Storyblok space <b>' + esc(c.storyblok_space || '') +
-          '</b> and publish. The gallery reads published content through the Storyblok Content API (60 s cache), so changes are live without a redeploy. Admin wallets live in the same story (<code>admin_tezos</code> / <code>admin_ethereum</code>).</p>' +
-          (c.storyblok_editor ? '<div class="adm-actions" style="margin-top:0"><a class="adm-btn" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a></div>' : '');
+        if (c.editing) {
+          callout.innerHTML = '<h3>Content is managed in Storyblok · inline editing enabled</h3>' +
+            '<p class="adm-note" style="margin:0 0 12px">The About and Organisation forms on this page write directly to the <b>about</b> and <b>organisation</b> stories in Storyblok space <b>' + esc(c.storyblok_space || '') +
+            '</b> through the Storyblok Management API and publish immediately, once an admin wallet is signed in above. The public site reads published content from the Content API (60 s cache). You can still open the full Storyblok editor for drafts, scheduling and revision history.</p>' +
+            (c.storyblok_editor ? '<div class="adm-actions" style="margin-top:0"><a class="adm-btn" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a></div>' : '');
+        } else {
+          callout.innerHTML = '<h3>Content is managed in Storyblok</h3>' +
+            '<p class="adm-note" style="margin:0 0 12px">Edit the <b>about</b> and <b>organisation</b> stories in Storyblok space <b>' + esc(c.storyblok_space || '') +
+            '</b> and publish. The gallery reads published content through the Storyblok Content API (60 s cache), so changes are live without a redeploy. Admin wallets live in the same story (<code>admin_tezos</code> / <code>admin_ethereum</code>).</p>' +
+            (c.storyblok_editor ? '<div class="adm-actions" style="margin-top:0"><a class="adm-btn" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a></div>' : '');
+        }
       } else if (c.backend === 'readonly') {
         callout.hidden = false;
         callout.innerHTML = '<h3>Read-only deployment</h3><p class="adm-note" style="margin:0">This deployment serves the bundled JSON files. Add <code>STORYBLOK_TOKEN</code> (and <code>STORYBLOK_SPACE_ID</code>) to the project environment to manage content in Storyblok, or run the local dev server to edit the JSON files directly.</p>';
@@ -104,9 +274,10 @@
     }
     const orgBtn = $('#org-save');
     if (orgBtn) {
-      orgBtn.disabled = !(c.backend === 'local' && c.writable !== false);
-      orgBtn.title = orgBtn.disabled ? 'Managed in Storyblok (or read-only)' : '';
+      orgBtn.disabled = !canEdit();
+      orgBtn.title = orgBtn.disabled ? 'Sign in with an admin wallet to edit' : '';
     }
+    renderAuth();
     toggleOrgEditor();
     applyVisibility();
   }
@@ -127,20 +298,29 @@
     return row;
   }
 
+  function renderAboutSource(data) {
+    const src = $('#about-source');
+    const isSb = data.source === 'storyblok';
+    src.innerHTML = 'Source: <b>' + (isSb ? 'Storyblok' + (canEdit() ? ' · inline editing' : '') : 'local JSON (data/about.json)') + '</b>' +
+      (data.updated_at ? ' · updated ' + esc(String(data.updated_at).replace('T', ' ').slice(0, 16)) + ' UTC' : '');
+  }
+
   async function loadAbout() {
     const data = await api('/api/about');
     aboutData = data;
-    const src = $('#about-source');
-    const editable = data.editable !== false && data.source !== 'storyblok';
-    src.innerHTML = 'Source: <b>' + (data.source === 'storyblok' ? 'Storyblok' : 'local JSON (data/about.json)') + '</b>' +
-      (data.updated_at ? ' · updated ' + esc(data.updated_at.replace('T', ' ').slice(0, 16)) + ' UTC' : '');
+    const editable = canEdit();
+    renderAboutSource(data);
     $('#about-form').hidden = !editable;
     const locked = $('#about-locked');
     locked.hidden = editable;
     if (!editable) {
+      const c = adminCfg || {};
       locked.innerHTML = data.source === 'storyblok'
-        ? '<h3>Managed in Storyblok</h3><p style="margin:0 0 12px">About content is published from the <code>about</code> story in Storyblok space <code>' + esc((adminCfg && adminCfg.storyblok_space) || '') + '</code>. Edit it in Storyblok and publish — the gallery reads the Content API within 60 seconds.</p>' +
-          (adminCfg && adminCfg.storyblok_editor ? '<a class="adm-btn" href="' + esc(adminCfg.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '')
+        ? '<h3>' + (c.editing ? 'About — read-only until you sign in' : 'Managed in Storyblok') + '</h3><p style="margin:0 0 12px">' +
+          (c.editing
+            ? 'Sign in with an admin wallet above to edit the <code>about</code> story right here, or open Storyblok space <code>' + esc(c.storyblok_space || '') + '</code> and publish there.'
+            : 'About content is published from the <code>about</code> story in Storyblok space <code>' + esc(c.storyblok_space || '') + '</code>. Edit it in Storyblok and publish — the gallery reads the Content API within 60 seconds.') + '</p>' +
+          (c.storyblok_editor ? '<a class="adm-btn" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a>' : '')
         : '<h3>Read-only deployment</h3><p style="margin:0">Content cannot be saved on this hosted deployment (serverless functions have a read-only filesystem). Edit locally with the local server and redeploy, or connect Storyblok via <code>STORYBLOK_TOKEN</code>.</p>';
     }
     $('#a-title').value = data.title || '';
@@ -181,10 +361,12 @@
     try {
       const saved = await postJSON('/api/about', payload);
       aboutData = saved;
-      setStatus(status, 'Saved ✓ Visible on the site now.', 'ok');
-      const src = $('#about-source');
-      src.innerHTML = 'Source: <b>local JSON (data/about.json)</b>' +
-        (saved.updated_at ? ' · updated ' + esc(saved.updated_at.replace('T', ' ').slice(0, 16)) + ' UTC' : '');
+      if (saved && saved.source === 'storyblok') {
+        setStatus(status, 'Saved & published to Storyblok ✓ Live on the site within a minute.', 'ok');
+      } else {
+        setStatus(status, 'Saved ✓ Visible on the site now.', 'ok');
+      }
+      renderAboutSource(saved || {});
     } catch (err) {
       setStatus(status, String(err.message || err), 'err');
     } finally {
@@ -210,6 +392,10 @@
     sel.innerHTML = '<option value="all">All collections</option>' + collections.map((c) => '<option value="' + esc(c.slug) + '">' + esc(c.name) + ' (' + c.count + ')</option>').join('');
     sel.value = df.collection || 'all';
     if (!sel.value) sel.value = 'all';
+    const tezBox = $('#org-admin-tez');
+    const ethBox = $('#org-admin-eth');
+    if (tezBox) tezBox.value = (org.admin_tezos || []).join('\n');
+    if (ethBox) ethBox.value = (org.admin_ethereum || []).join('\n');
     renderOrgReadonly(org, collections);
   }
 
@@ -286,6 +472,7 @@
     if (!orgState) return;
     const status = $('#org-status');
     const btn = $('#org-save');
+    const splitLines = (v) => String(v || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
     const payload = {
       collection_order: orgState.order,
       collection_renames: orgState.renames,
@@ -296,12 +483,17 @@
         sort: $('#df-sort').value,
         sale: $('#df-sale').value === '1',
       },
+      admin_tezos: splitLines($('#org-admin-tez').value),
+      admin_ethereum: splitLines($('#org-admin-eth').value),
     };
     btn.disabled = true;
     setStatus(status, 'Saving…');
     try {
       await postJSON('/api/organization', payload);
-      setStatus(status, 'Saved ✓ The site uses this on next load.', 'ok');
+      await loadAdminConfig();
+      setStatus(status, (adminCfg && adminCfg.backend === 'storyblok')
+        ? 'Saved & published to Storyblok ✓ Live on the site within a minute.'
+        : 'Saved ✓ The site uses this on next load.', 'ok');
       await loadOrganisation();
     } catch (err) {
       setStatus(status, String(err.message || err), 'err');
@@ -419,6 +611,12 @@
       $('#about-source').textContent = 'Could not load About content: ' + (err.message || err);
     }
     showTab((location.hash || '#about').slice(1));
+    try {
+      if (adminCfg && adminCfg.backend === 'storyblok' && adminCfg.editing && !adminCfg.authed &&
+          localStorage.getItem('beacon:active-account')) {
+        ensureWallet();
+      }
+    } catch (e) { /* ignore */ }
   }
   boot();
 })();

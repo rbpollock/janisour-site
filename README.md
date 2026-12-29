@@ -221,13 +221,35 @@ connected Tezos (`tz…`) and EVM (`0x…`) addresses against that list and
 reveals an **Admin** link in the top bar only for matches; it hides again on
 disconnect. The allowlist currently includes Janis's Tezos address and the two
 additional admin wallets (`tz1a8GUTsC9SiwdRMRiDfUYJaSv4zTbwS7YW`,
-`tz1PzkXcRZFnCpDCBGpvhjUSR5esmEVu85CL`). `/admin` is a status/ops page: when
-Storyblok is connected, the About and Organisation tabs show a read-only
-summary (including the admin wallets) and link to the Storyblok editor;
-Print requests and the Catalogue tab (with local re-scan) remain available.
-Adding admins from inside `/admin` itself would require a server-side write
-path (e.g. a Storyblok Management API token plus wallet-signed login) — the
-Storyblok story is the write path today.
+`tz1PzkXcRZFnCpDCBGpvhjUSR5esmEVu85CL`). When
+Storyblok is connected, `/admin` also supports **inline editing** (below);
+Print requests and the Catalogue tab remain available as before.
+
+**Inline editing from `/admin` (Storyblok Management API + wallet-signed login).**
+Set `STORYBLOK_PERSONAL_TOKEN` (a Storyblok personal access token for space
+`297555447568250`) and `ADMIN_SECRET` (random 32+ byte string used to sign
+challenges and the session cookie) in the environment. With both set,
+`/api/admin/config` reports `editing: true`: `/admin` shows a sign-in card where
+an allowlisted admin wallet connects (Beacon) and signs a one-time TZIP-10
+message (free — not a transaction). The server verifies the signature against
+the on-chain public key (`tz1` / ed25519 supported; pure-Python verifier, no
+dependencies) and sets an HMAC-signed HttpOnly `janis_admin` cookie (12 h).
+Signed-in admins can then:
+
+- edit **About** (title, name, handle, tagline, paragraphs, links, contact,
+  footer) — `POST /api/about` writes the `about` story and publishes it;
+- edit **Organisation** (collection order, renames, hidden collections,
+  default filter, and the **admin wallet lists**) — `POST /api/organization`
+  writes the `organisation` story and publishes it. This is how an admin adds
+  other admins from the page itself.
+
+Writes are refused (401) without a valid admin session cookie, and any cached
+Storyblok content in the function instance is refreshed immediately so the
+response and subsequent `/api/*` reads show the new content; other instances
+pick it up via the 60 s CDN cache. Local dev without Storyblok tokens keeps
+editing `data/*.json` directly. Login endpoints: `POST /api/admin/nonce`
+(address → challenge + TZIP-10 payload), `POST /api/admin/session` (verify
+signature, set cookie), `POST /api/admin/logout`.
 
 ## API reference
 
@@ -235,9 +257,12 @@ Storyblok story is the write path today.
 | --- | --- | --- |
 | GET | `/api/catalog` | catalogue + organisation (collections ordered/renamed/hidden) |
 | GET | `/api/about` | About content (Storyblok or local) |
-| POST | `/api/about` | save About JSON (local dev only; refused when Storyblok-managed) |
-| GET/POST | `/api/organization` | read / save organisation overrides (local dev only) |
-| GET | `/api/admin/config` | editor wallet allowlist + content source (Storyblok / local / read-only) |
+| POST | `/api/about` | save About (local JSON, or Storyblok story + publish when admin-signed-in) |
+| GET/POST | `/api/organization` | read / save organisation overrides & admin wallets (local or Storyblok + publish) |
+| GET | `/api/admin/config` | editor wallet allowlist, content source and admin session state |
+| POST | `/api/admin/nonce` | start wallet login: `{address}` → `{challenge,payload,message}` |
+| POST | `/api/admin/session` | verify signed challenge → set `janis_admin` cookie |
+| POST | `/api/admin/logout` | clear the admin cookie |
 | GET | `/api/print/options` | sizes, papers, countries, note |
 | POST | `/api/print/quote` | `{uid,size,paper,qty,country}` → price breakdown |
 | POST | `/api/print/order` | quote + `customer{...}` → reference |
