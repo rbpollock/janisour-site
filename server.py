@@ -134,8 +134,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             qs = parse_qs(parsed.query)
             work = (qs.get("work") or [""])[0] or None
+            country = (qs.get("country") or [""])[0] or self.headers.get("x-vercel-ip-country")
             try:
-                html_text = core.render_index_html(work)
+                html_text = core.render_index_html(work, country=country)
                 return self._send(200, html_text.encode("utf-8"), "text/html; charset=utf-8", "no-cache")
             except Exception:  # noqa: BLE001
                 pass
@@ -184,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
                 res = core.order_print(body)
                 return self._json(res, status=200 if res.get("ok") else 400)
             if path == "/api/refresh":
-                res = core.refresh_catalog_async()
+                res = core.refresh_catalog_async(cookie)
                 return self._json(res, status=200 if res.get("ok") else 400)
             return self._error(404, "Unknown endpoint.")
         except Exception as exc:  # noqa: BLE001
@@ -209,7 +210,9 @@ class Handler(BaseHTTPRequestHandler):
                 status = 200 if res.get("ok") else (401 if res.get("auth_required") else 500)
                 return self._json(res, status=status)
             if path == "/api/refresh":
-                return self._json(core.refresh_status())
+                res = core.refresh_status(self.headers.get("Cookie"))
+                status = 200 if res.get("ok") else (401 if res.get("auth_required") else 500)
+                return self._json(res, status=status)
             if path == "/api/health":
                 cat = core.get_catalog()
                 return self._json({"ok": True, "works": cat["meta"]["totals"].get("works"),

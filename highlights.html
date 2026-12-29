@@ -24,6 +24,7 @@
   <link rel="icon" href="/favicon.ico">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
   <link rel="apple-touch-icon" href="/icon-192.png">
+  <script src="/i18n.js"></script>
   <link rel="stylesheet" href="/style.css">
   <style>
     html, body { height: auto; min-height: 100%; overflow: auto; background: #f4f4f4; color: #111; }
@@ -33,6 +34,8 @@
     .hx-head a:hover { opacity: 1; }
     .hx-brand { font-weight: 700; letter-spacing: 0.22em; opacity: 1 !important; }
     .hx-head-right { display: flex; align-items: center; gap: 18px; }
+    .hx-lang { background: none; border: 0; font: inherit; letter-spacing: inherit; text-transform: inherit; color: inherit; cursor: pointer; opacity: 0.72; padding: 0; }
+    .hx-lang:hover { opacity: 1; }
     .hx-wrap { max-width: 1080px; margin: 0 auto; padding: 36px 20px 96px; }
     .hx-kicker { font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; opacity: 0.55; }
     h1.hx-title { margin: 10px 0 10px; font-weight: 600; font-size: clamp(36px, 6.4vw, 74px); line-height: 0.98; letter-spacing: -0.025em; }
@@ -63,6 +66,7 @@
     <a class="hx-brand" href="/">Janisour</a>
     <nav class="hx-head-right">
       <a href="/">← Gallery</a>
+      <button class="hx-lang" id="btn-lang" type="button" aria-label="Language" title="Language">EN</button>
     </nav>
   </header>
 

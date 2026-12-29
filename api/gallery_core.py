@@ -1002,7 +1002,7 @@ def share_meta_html(meta):
     return "\n    ".join(lines)
 
 
-def render_index_html(work_uid=None):
+def render_index_html(work_uid=None, country=None):
     """Page template with server-injected share metadata for the home page or one work."""
     doc = None
     for candidate in (os.path.join(BASE, "page.html"), os.path.join(HERE, "page.html")):
@@ -1018,8 +1018,16 @@ def render_index_html(work_uid=None):
     if start_marker in doc and end_marker in doc:
         a = doc.index(start_marker) + len(start_marker)
         b = doc.index(end_marker)
-        return doc[:a] + "\n    " + block + "\n    " + doc[b:]
-    return doc
+        doc = doc[:a] + "\n    " + block + "\n    " + doc[b:]
+    # Sensible default language from the visitor's region (Vercel edge country).
+    cc = str(country or "").strip().upper()
+    lang_hint = ""
+    if cc in ("IR", "AF", "TJ"):
+        lang_hint = "fa"
+    elif cc in ("KR", "KP"):
+        lang_hint = "ko"
+    return doc.replace('<meta name="janis-default-lang" content="">',
+                       '<meta name="janis-default-lang" content="%s">' % lang_hint)
 
 
 # ----------------------------------------------- Storyblok Management API writes
@@ -1740,10 +1748,50 @@ def list_print_orders(cookie_header=None):
 _REFRESH = {"running": False, "started_at": None, "finished_at": None, "log": "", "error": None}
 
 
-def refresh_catalog_async():
-    """Re-run scripts/catalog.py in the background (local dev only)."""
+GITHUB_REPO_DEFAULT = "rbpollock/janisour-site"
+GITHUB_WORKFLOW_DEFAULT = "catalog.yml"
+
+
+def _github_actions_token():
+    return os.environ.get("GITHUB_ACTIONS_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+
+
+def _github_api(method, path, payload=None):
+    token = _github_actions_token()
+    headers = {
+        "Authorization": "Bearer " + token,
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    return curl_json(method, "https://api.github.com" + path, payload=payload, headers=headers, timeout=30)
+
+
+def _is_admin_cookie(cookie_header):
+    session = get_admin_session(cookie_header)
+    return bool(session and session.get("purpose") == "session"
+                and session.get("sub") in get_admin_config().get("tezos", []))
+
+
+def refresh_catalog_async(cookie_header=None):
+    """Re-run scripts/catalog.py in the background (local) or dispatch the GitHub
+    Actions workflow that rebuilds the catalogue and commits it (Vercel)."""
     if IS_VERCEL:
-        return {"ok": False, "error": "Read-only deployment: re-run `python3 scripts/catalog.py` and redeploy."}
+        if not _is_admin_cookie(cookie_header):
+            return {"ok": False, "error": "Sign in with your admin wallet to rescan the catalogue."}
+        token = _github_actions_token()
+        if not token:
+            return {"ok": False, "error": "Automatic rescans run daily via GitHub Actions. To start one from the admin button, add a GITHUB_ACTIONS_TOKEN (fine-grained GitHub token with Actions read/write on rbpollock/janisour-site) to the Vercel environment."}
+        repo = os.environ.get("GITHUB_REPO") or GITHUB_REPO_DEFAULT
+        workflow = os.environ.get("GITHUB_WORKFLOW_FILE") or GITHUB_WORKFLOW_DEFAULT
+        branch = os.environ.get("GITHUB_BRANCH") or "main"
+        status, data = _github_api("POST", "/repos/%s/actions/workflows/%s/dispatches" % (repo, workflow), {"ref": branch})
+        if status in (201, 204):
+            return {"ok": True, "running": True, "started_at": now_iso(), "mode": "github",
+                    "note": "Catalogue rescan started on GitHub Actions — the refreshed catalogue deploys automatically when it finishes."}
+        msg = ""
+        if isinstance(data, dict):
+            msg = data.get("message") or data.get("error") or ""
+        return {"ok": False, "error": "GitHub Actions could not start the rescan (%s)%s" % (status, ": " + str(msg)[:160] if msg else "")}
     with _LOCK:
         if _REFRESH["running"]:
             return {"ok": True, "running": True, "started_at": _REFRESH["started_at"]}
@@ -1770,6 +1818,30 @@ def refresh_catalog_async():
     return {"ok": True, "running": True, "started_at": _REFRESH["started_at"]}
 
 
-def refresh_status():
+def refresh_status(cookie_header=None):
+    if IS_VERCEL:
+        if not _is_admin_cookie(cookie_header):
+            return {"ok": False, "auth_required": True, "running": False, "error": "Sign in with your admin wallet to view the rescan status."}
+        token = _github_actions_token()
+        if not token:
+            return {"ok": True, "configured": False, "running": False,
+                    "message": "Rescans run daily via GitHub Actions. Set GITHUB_ACTIONS_TOKEN to trigger them from here."}
+        repo = os.environ.get("GITHUB_REPO") or GITHUB_REPO_DEFAULT
+        workflow = os.environ.get("GITHUB_WORKFLOW_FILE") or GITHUB_WORKFLOW_DEFAULT
+        status, data = _github_api("GET", "/repos/%s/actions/workflows/%s/runs?per_page=1" % (repo, workflow))
+        if status != 200 or not isinstance(data, dict):
+            return {"ok": False, "configured": True, "running": False, "error": "GitHub API error (%s)" % status}
+        runs = data.get("workflow_runs") or []
+        if not runs:
+            return {"ok": True, "configured": True, "running": False}
+        r = runs[0]
+        running = r.get("status") in ("queued", "in_progress", "waiting", "requested", "pending")
+        out = {"ok": True, "configured": True, "running": running,
+               "started_at": r.get("created_at"),
+               "finished_at": None if running else r.get("updated_at"),
+               "url": r.get("html_url"), "conclusion": r.get("conclusion")}
+        if not running and r.get("conclusion") not in (None, "success", "cancelled", "skipped"):
+            out["error"] = "GitHub Actions run finished with: " + str(r.get("conclusion"))
+        return out
     with _LOCK:
         return dict(_REFRESH)

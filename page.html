@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#f4f4f4">
+  <meta name="janis-default-lang" content="">
+  <script src="/i18n.js"></script>
   <!-- share:start -->
   <title>Janis — photographs</title>
   <meta name="description" content="I turn what I cannot say into photographs. The complete photographic collection of Janis (janisour33) across objkt.com and transient.xyz — 431 works in one wall.">
@@ -32,7 +34,7 @@
 <body>
   <div id="wall" aria-label="Artwork wall">
     <aside id="detail" aria-live="polite"></aside>
-    <aside id="about-view"></aside>
+    <aside id="about-view" data-no-i18n></aside>
     <div id="empty" hidden>No works match this filter.</div>
     <div id="hl-block" role="button" tabindex="0" aria-label="View highlight" hidden></div>
   </div>
@@ -48,6 +50,7 @@
       <button class="bar-btn" id="btn-about">About</button>
       <a class="bar-btn" id="btn-admin" href="/admin" hidden>Admin</a>
       <button class="bar-btn wallet" id="btn-wallet">Connect</button>
+      <button class="bar-btn lang-btn" id="btn-lang" type="button" aria-label="Language" title="Language">EN</button>
     </nav>
   </header>
 
@@ -78,6 +81,10 @@
       </label>
     </div>
     <div class="panel-body">
+      <div class="idx-new" id="idx-new" hidden>
+        <div class="idx-results-head"><span class="kick kick-new">New</span><span class="idx-results-count" id="new-count"></span></div>
+        <div class="idx-new-grid" id="new-grid"></div>
+      </div>
       <div class="idx-results-head"><span class="kick">Works</span><span class="idx-results-count" id="idx-results-count"></span></div>
       <div class="idx-results" id="idx-results"></div>
       <button class="idx-more" id="idx-more" type="button" hidden>Show more</button>

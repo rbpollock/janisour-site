@@ -581,26 +581,41 @@
   }
 
   let refreshTimer = null;
+  let refreshRequestedAt = 0;
   async function pollRefresh() {
     try {
       const st = await api('/api/refresh');
       const status = $('#refresh-status');
       const log = $('#refresh-log');
       if (st.running) {
-        setStatus(status, 'Re-scanning sources… started ' + String(st.started_at || '').replace('T', ' ').slice(11, 19) + ' UTC');
+        setStatus(status, (st.note || 'Re-scanning sources…') + (st.started_at ? ' · started ' + String(st.started_at || '').replace('T', ' ').slice(11, 19) + ' UTC' : ''));
+        if (st.url) { log.hidden = false; log.innerHTML = '<a href="' + esc(st.url) + '" target="_blank" rel="noopener">Follow the rescan on GitHub Actions ↗</a>'; }
         $('#refresh-btn').disabled = true;
-        refreshTimer = setTimeout(pollRefresh, 1500);
+        refreshTimer = setTimeout(pollRefresh, 4000);
+        return;
+      }
+      if (st.finished_at) {
+        refreshRequestedAt = 0;
+        $('#refresh-btn').disabled = false;
+        if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+        if (st.error) setStatus(status, 'Failed: ' + st.error, 'err');
+        else setStatus(status, 'Done ✓ finished ' + String(st.finished_at).replace('T', ' ').slice(11, 19) + ' UTC', 'ok');
+        if (st.url) { log.hidden = false; log.innerHTML = '<a href="' + esc(st.url) + '" target="_blank" rel="noopener">View the GitHub Actions run ↗</a>'; }
+        else if (st.log) { log.hidden = false; log.textContent = st.log; }
+        loadCatalogue();
+        return;
+      }
+      if (refreshRequestedAt && Date.now() - refreshRequestedAt < 240000) {
+        setStatus(status, st.configured === false ? (st.message || '') : 'Waiting for the GitHub Actions rescan to start…');
+        $('#refresh-btn').disabled = true;
+        refreshTimer = setTimeout(pollRefresh, 4000);
         return;
       }
       $('#refresh-btn').disabled = false;
       if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
-      if (st.finished_at) {
-        if (st.error) setStatus(status, 'Failed: ' + st.error, 'err');
-        else setStatus(status, 'Done ✓ finished ' + String(st.finished_at).replace('T', ' ').slice(11, 19) + ' UTC', 'ok');
-        if (st.log) { log.hidden = false; log.textContent = st.log; }
-        loadCatalogue();
-      }
+      if (st.configured === false && st.message) setStatus(status, st.message);
     } catch (err) {
+      refreshRequestedAt = 0;
       $('#refresh-btn').disabled = false;
       setStatus($('#refresh-status'), String(err.message || err), 'err');
     }
@@ -610,7 +625,9 @@
     const status = $('#refresh-status');
     setStatus(status, 'Starting…');
     try {
-      await postJSON('/api/refresh', {});
+      const res = await postJSON('/api/refresh', {});
+      refreshRequestedAt = Date.now();
+      if (res.note) setStatus(status, res.note);
       pollRefresh();
     } catch (err) {
       setStatus(status, String(err.message || err), 'err');

@@ -425,3 +425,16 @@ data/print_orders.json           created at runtime (local studio requests)
   mapping point (same shape as a Storyblok story's content fields).
 - The first visit runs a short intro (black cells → counter → colour fade).
   It is skipped for deep links and for `prefers-reduced-motion`.
+
+## Keeping the catalogue fresh
+
+- `.github/workflows/catalog.yml` rebuilds `data/catalog.json` + `data/art/` daily at 06:23 UTC and can be run on demand (`workflow_dispatch`). It commits the result; Vercel auto-deploys `main`.
+- On Vercel the admin **Catalogue → Re-scan catalogue** button dispatches that workflow through GitHub's API. Set `GITHUB_ACTIONS_TOKEN` (fine-grained GitHub token with Actions: read/write on `rbpollock/janisour-site`) in the Vercel project environment. Without the token the endpoint explains that rescans run on the daily schedule; locally `POST /api/refresh` still spawns `scripts/catalog.py`.
+- Newly created works (on-chain `created_at` within 30 days) get a chartreuse "New" badge + ring on the wall and a bright **New** strip at the top of the Index panel.
+
+## Languages (English / 한국어 / فارسی)
+
+- `i18n.js` loads in `page.html`, `highlights.html` and `admin.html`. It detects the language in this order: `?lang=en|ko|fa` → saved `localStorage` preference → server region hint (`<meta name="janis-default-lang">`, set from Vercel's `x-vercel-ip-country`: IR/AF/TJ → fa, KR/KP → ko) → browser `navigator.languages` → timezone (`Asia/Seoul`, `Asia/Tehran`, …) → English.
+- Farsi switches the document to `dir="rtl"`; Korean/Persian get appropriate font stacks in `style.css`.
+- Compact `EN / 한 / فا` buttons in the wall header, `/highlights` header and admin header cycle languages (saved per browser). Dynamic text is translated by a MutationObserver + count patterns; editorial content (artwork titles, highlight copy, About) is shown as written.
+- `fmtDate()` in `app.js` and the print dialog’s country/paper labels use locale-aware formatting.

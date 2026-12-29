@@ -118,6 +118,13 @@ a { color: inherit; }
 .cell.is-open .inner img { opacity: 1; }
 .cell.is-open .cell-label { display: none; }
 .cell.is-hidden { pointer-events: none; }
+.cell.work.is-new::after {
+  content: "New"; position: absolute; left: 4px; top: 4px; z-index: 6;
+  background: #e8ff3a; color: #111; padding: 3px 5px;
+  font-size: 8px; line-height: 1; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+  pointer-events: none;
+}
+.cell.work.is-new .inner { box-shadow: inset 0 0 0 2px #e8ff3a; }
 
 /* ------------------------------------------------------------------- bar */
 #bar {
@@ -323,6 +330,10 @@ a { color: inherit; }
 .idx-thumb { position: relative; display: block; aspect-ratio: 1; background: #1b1b1b; overflow: hidden; padding: 0; }
 .idx-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0.88; transition: opacity 0.25s, transform 0.5s var(--ease); }
 .idx-thumb:hover img { opacity: 1; transform: scale(1.04); }
+.idx-new { margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid rgba(255, 255, 255, 0.14); }
+.kick.kick-new { opacity: 1; background: #e8ff3a; color: #111; padding: 3px 7px; font-weight: 700; }
+.idx-new-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 4px; }
+.idx-new .idx-thumb { box-shadow: inset 0 0 0 2px #e8ff3a; }
 .idx-more { display: block; width: 100%; margin: 10px 0 4px; padding: 9px 12px; border: 1px solid rgba(255, 255, 255, 0.25); font-size: var(--fs); letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.75; transition: opacity 0.2s, border-color 0.2s; }
 .idx-more:hover { opacity: 1; border-color: #f4f4f4; }
 .coll-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 22px 0 10px; border-top: 1px solid rgba(255, 255, 255, 0.14); padding-top: 14px; }
@@ -540,3 +551,15 @@ dialog::backdrop { background: rgba(17, 17, 17, 0.72); backdrop-filter: blur(2px
   #hl-block { transition: opacity 0.2s linear; }
   .hl-sheet { transition: none; }
 }
+
+
+/* ---------------- i18n / RTL ---------------- */
+.bar-btn.lang-btn { min-width: 26px; padding-left: 4px; padding-right: 4px; font-weight: 600; }
+html[lang="ko"] body { font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Helvetica Neue", Helvetica, Arial, sans-serif; }
+html[lang="fa"] body { font-family: "Vazirmatn", "Segoe UI", Tahoma, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+html[lang="fa"] .bar, html[lang="fa"] .panel, html[lang="fa"] .detail, html[lang="fa"] .print-view, html[lang="fa"] .hl-view { letter-spacing: 0; }
+[dir="rtl"] .d-desc { border-left: 0; border-right: 1px solid rgba(255,255,255,.18); padding-left: 0; padding-right: 12px; }
+[dir="rtl"] .hl-quote { border-left: 0; border-right: 3px solid #e8ff3a; padding-left: 0; padding-right: 16px; }
+[dir="rtl"] .d-kicker .d-coll { direction: rtl; }
+[dir="rtl"] .pr-field input, [dir="rtl"] .pr-field select { text-align: right; }
+[dir="rtl"] .hl-title, [dir="rtl"] .hl-desc, [dir="rtl"] .d-desc { text-align: right; }

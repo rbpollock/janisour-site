@@ -18,6 +18,11 @@
     if (!iso) return '—';
     const d = new Date(iso);
     if (isNaN(d)) return '—';
+    const lang = window.I18N && window.I18N.lang;
+    if (lang === 'ko') return d.getFullYear() + '년 ' + (d.getMonth() + 1) + '월 ' + d.getDate() + '일';
+    if (lang === 'fa') {
+      try { return new Intl.DateTimeFormat('fa-IR-u-ca-gregory', { year: 'numeric', month: 'short', day: 'numeric' }).format(d); } catch (e) { /* fall through */ }
+    }
     return MONTHS[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
   }
   function trimNum(n) {
@@ -31,6 +36,12 @@
   }
   function shortAddr(a) { return a ? a.slice(0, 6) + '…' + a.slice(-4) : ''; }
   function shortHash(h) { return h ? h.slice(0, 10) + '…' : ''; }
+  const NEW_DAYS = 30;
+  function isNewItem(it) {
+    if (!it || !it.created_at) return false;
+    const ts = Date.parse(it.created_at);
+    return isFinite(ts) && (Date.now() - ts) <= NEW_DAYS * 86400000;
+  }
   const IPFS_GATEWAYS = [
     'https://ipfs.transientusercontent.xyz/ipfs/',
     'https://ipfs.filebase.io/ipfs/',
@@ -194,10 +205,23 @@
     const total = works.length + blocks.length;
     const out = [aboutCell];
     if (!blocks.length) { out.push(...works); return out; }
+    // Stratified random slots: every block stays inside its own slice of the
+    // sequence (so they remain spread across the wall) but the spot inside each
+    // slice is jittered deterministically per filter — less predictable rhythm.
+    const rnd = mulberry32(hashStr((S.wallSig || '0') + '|blocks'));
+    const stride = total / blocks.length;
+    const minGap = Math.max(1, Math.floor(stride * 0.45));
     const slotSet = new Set();
     for (let k = 0; k < blocks.length; k++) {
-      let p = Math.round(((k + 0.5) * total) / blocks.length);
-      p = Math.max(1, Math.min(total, p));
+      const lo = Math.max(1, Math.floor(k * stride) + 1);
+      const hi = Math.max(lo, Math.min(total, Math.floor((k + 1) * stride)));
+      let p = lo + Math.floor(rnd() * (hi - lo + 1));
+      for (let tries = 0; tries < 10; tries++) {
+        let clash = false;
+        for (const q of slotSet) if (Math.abs(q - p) < minGap) { clash = true; break; }
+        if (!clash) break;
+        p = lo + Math.floor(rnd() * (hi - lo + 1));
+      }
       while (slotSet.has(p)) p = p < total ? p + 1 : 1;
       slotSet.add(p);
     }
@@ -499,6 +523,7 @@
     for (const item of S.items) {
       const el = document.createElement('div');
       el.className = 'cell work';
+      if (isNewItem(item)) el.classList.add('is-new');
       el.dataset.uid = item.uid;
       const inner = document.createElement('div');
       inner.className = 'inner';
@@ -586,6 +611,7 @@
     });
     S.filtered = sortList(list, f.sort);
     const sig = [f.platform, f.collection, f.sale ? 1 : 0, q, f.sort, S.nonce].join('|');
+    S.wallSig = sig;
     S.wallOrder = shuffle(S.filtered, mulberry32(hashStr(sig))).map((it) => it.uid);
     updateBarMeta();
     renderIndexState();
@@ -660,6 +686,23 @@
       const rest = results.length - limit;
       more.hidden = rest <= 0;
       if (rest > 0) more.textContent = 'Show ' + Math.min(IDX_PAGE, rest) + ' more (' + rest + ' left)';
+    }
+
+    const newWrap = $('#idx-new');
+    if (newWrap) {
+      const newItems = S.items.filter((it) => isNewItem(it) && matchBase(it) && (f.collection === 'all' || it.collection_slug === f.collection))
+        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')));
+      newWrap.hidden = !newItems.length;
+      if (newItems.length) {
+        const nc = $('#new-count');
+        if (nc) nc.textContent = newItems.length + (newItems.length === 1 ? ' new work' : ' new works');
+        const ng = $('#new-grid');
+        if (ng) ng.innerHTML = newItems.slice(0, 12).map((it) => {
+          const thumb = (it.image && (it.image.thumb || it.image.detail)) || '';
+          return '<button class="idx-thumb new-thumb" type="button" data-uid="' + esc(it.uid) + '" title="' + esc(it.name) + '" aria-label="' + esc(it.name) + '">' +
+            (thumb ? '<img src="' + esc(thumb) + '" alt="' + esc(it.name) + '" loading="lazy" decoding="async">' : '') + '</button>';
+        }).join('');
+      }
     }
 
     const filtered = q || f.platform !== 'all' || f.sale;
@@ -1333,7 +1376,19 @@
     S.print.quote = null;
     const sizeOpts = (opts.sizes || []).map((s) => '<option value="' + esc(s.id) + '">' + esc(s.label) + ' — $' + esc(s.base) + '</option>').join('');
     const paperOpts = (opts.papers || []).map((p) => '<option value="' + esc(p.id) + '">' + esc(p.label) + (p.add ? ' (+$' + esc(p.add) + ')' : '') + '</option>').join('');
-    const countryOpts = (opts.countries || []).map((c) => '<option value="' + esc(c.code) + '">' + esc(c.label) + ' (+$' + esc(c.shipping) + ' ship)</option>').join('');
+    const uiLang = (window.I18N && window.I18N.lang) || 'en';
+    const shipWord = uiLang === 'ko' ? '배송' : uiLang === 'fa' ? 'ارسال' : 'ship';
+    let regionNames = null;
+    if (uiLang !== 'en') { try { regionNames = new Intl.DisplayNames([uiLang], { type: 'region' }); } catch (e) { regionNames = null; } }
+    const countryLabel = (c) => {
+      if (uiLang === 'en') return c.label;
+      if (c.code === 'OTHER') return uiLang === 'ko' ? '기타 국가 (지역을 알려주세요)' : 'سایر کشورها (به ما بگویید)';
+      if (regionNames && /^[A-Z]{2}$/.test(c.code || '')) {
+        try { const n = regionNames.of(c.code); if (n && n !== c.code) return n; } catch (e) { /* ignore */ }
+      }
+      return c.label;
+    };
+    const countryOpts = (opts.countries || []).map((c) => '<option value="' + esc(c.code) + '">' + esc(countryLabel(c)) + ' (+$' + esc(c.shipping) + ' ' + shipWord + ')</option>').join('');
     const qtyOpts = [1, 2, 3, 4, 5].map((n) => '<option value="' + n + '">' + n + '</option>').join('');
     content.innerHTML =
       '<div class="pr-kicker">Fine-art print · ' + esc(item.collection) + '</div>' +
@@ -1376,7 +1431,7 @@
         br.innerHTML =
           '<div class="pr-row"><span>' + esc(q.size_label) + ' · ' + esc(q.paper_label) + '</span><span>$' + esc(q.unit_price) + '</span></div>' +
           '<div class="pr-row"><span>Quantity</span><span>× ' + esc(q.qty) + '</span></div>' +
-          '<div class="pr-row"><span>Shipping · ' + esc(q.country_label) + '</span><span>$' + esc(q.shipping) + '</span></div>' +
+          '<div class="pr-row"><span>Shipping · ' + esc((() => { const qc = (opts.countries || []).find((c) => c.code === q.country_code || c.label === q.country_label); return qc ? countryLabel(qc) : q.country_label; })()) + '</span><span>$' + esc(q.shipping) + '</span></div>' +
           '<div class="pr-row total"><span>Total</span><span>$' + esc(q.total) + ' ' + esc(q.currency) + '</span></div>';
       } catch (err) {
         br.innerHTML = '<div class="pr-row"><span>Quote unavailable</span><span>' + esc(String((err && err.message) || err).slice(0, 120)) + '</span></div>';
@@ -1847,6 +1902,11 @@
     });
     const idxResults = $('#idx-results');
     if (idxResults) idxResults.addEventListener('click', (e) => {
+      const b = e.target.closest('.idx-thumb'); if (!b || !b.dataset.uid) return;
+      openWork(b.dataset.uid);
+    });
+    const newGrid = $('#new-grid');
+    if (newGrid) newGrid.addEventListener('click', (e) => {
       const b = e.target.closest('.idx-thumb'); if (!b || !b.dataset.uid) return;
       openWork(b.dataset.uid);
     });

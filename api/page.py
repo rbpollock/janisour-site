@@ -16,8 +16,9 @@ class handler(BaseHTTPRequestHandler):
     def _serve(self, send_body=True):
         qs = parse_qs(urlparse(self.path).query)
         work = (qs.get("work") or [""])[0] or None
+        country = self.headers.get("x-vercel-ip-country") or (qs.get("country") or [""])[0] or None
         try:
-            html_text = core.render_index_html(work)
+            html_text = core.render_index_html(work, country=country)
             status = 200
         except Exception:  # noqa: BLE001
             html_text = "<!doctype html><title>Janis — photographs</title>"

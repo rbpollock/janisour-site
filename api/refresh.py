@@ -39,8 +39,11 @@ class handler(BaseHTTPRequestHandler):
 
 
     def do_GET(self):
-        _send(self, 200, core.refresh_status())
+        res = core.refresh_status(self.headers.get("Cookie"))
+        status = 200 if res.get("ok") else (401 if res.get("auth_required") else 500)
+        _send(self, status, res)
 
     def do_POST(self):
-        res = core.refresh_catalog_async()
-        _send(self, 200 if res.get("ok") else 400, res)
+        res = core.refresh_catalog_async(self.headers.get("Cookie"))
+        status = 200 if res.get("ok") else (401 if core.is_auth_error(res.get("error")) else 400)
+        _send(self, status, res)

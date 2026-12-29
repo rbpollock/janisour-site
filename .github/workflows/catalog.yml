@@ -1,0 +1,45 @@
+name: Refresh catalogue
+
+on:
+  workflow_dispatch:
+  schedule:
+    # daily at 06:23 UTC
+    - cron: '23 6 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: catalog-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install pillow
+
+      - name: Rebuild catalogue
+        run: python3 scripts/catalog.py
+
+      - name: Commit catalogue changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/catalog.json data/art
+          if git diff --cached --quiet; then
+            echo "Catalogue is already up to date."
+          else
+            git commit -m "catalogue: refresh $(date -u +%Y-%m-%dT%H:%MZ)"
+            git push
+          fi
