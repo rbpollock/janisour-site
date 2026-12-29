@@ -4,7 +4,7 @@
 //  - EVM: injected provider (MetaMask etc.) via ethers v6 (transient.xyz order book later).
 import { TezosToolkit, MichelsonMap } from "@taquito/taquito";
 import { BeaconWallet } from "@taquito/beacon-wallet";
-import { NetworkType } from "@airgap/beacon-sdk";
+import { NetworkType, PermissionScope } from "@airgap/beacon-sdk";
 import { BrowserProvider } from "ethers";
 
 const TEZOS_RPC = "https://rpc.tzkt.io/mainnet";
@@ -61,7 +61,9 @@ async function refreshTezos() {
 
 async function connectTezos() {
   const b = await getBeacon();
-  await b.requestPermissions({ network: { type: NetworkType.MAINNET } });
+  // Beacon v4.9 no longer accepts `network` here — it is set on the
+  // BeaconWallet/DAppClient instance (see getBeacon). Only scopes are allowed.
+  await b.requestPermissions({ scopes: [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN] });
   return refreshTezos();
 }
 

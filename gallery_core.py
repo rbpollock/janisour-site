@@ -226,6 +226,8 @@ def _storyblok_organization():
         },
         "updated_at": story.get("published_at") or story.get("updated_at") or now_iso(),
         "source": "storyblok",
+        "admin_tezos": _sb_lines(c.get("admin_tezos")),
+        "admin_ethereum": [a.lower() for a in _sb_lines(c.get("admin_ethereum"))],
     }
     return org
 
@@ -389,10 +391,23 @@ def _env_list(name):
 
 
 def get_admin_config():
-    """Editor wallet allowlist + content source info for the /admin shortcut."""
+    """Editor wallet allowlist + content source info for the /admin shortcut.
+
+    Allowlist sources, merged in order: Storyblok organisation story fields
+    `admin_tezos` / `admin_ethereum` (so admins can add other admins by editing
+    the story), then data/admins.json, then ADMIN_TEZ / ADMIN_EVM env vars.
+    """
     file_cfg = _read_json(ADMINS_PATH, {}) or {}
-    tez = [str(a).strip() for a in (file_cfg.get("tezos") or []) if str(a).strip()] + _env_list("ADMIN_TEZ")
-    evm = ([str(a).strip().lower() for a in (file_cfg.get("ethereum") or []) if str(a).strip()]
+    sb_tez, sb_evm = [], []
+    if content_source() == "storyblok":
+        sb_org = _storyblok_cached("sb_org", _storyblok_organization) or {}
+        sb_tez = sb_org.get("admin_tezos") or []
+        sb_evm = sb_org.get("admin_ethereum") or []
+    tez = (list(sb_tez)
+           + [str(a).strip() for a in (file_cfg.get("tezos") or []) if str(a).strip()]
+           + _env_list("ADMIN_TEZ"))
+    evm = (list(sb_evm)
+           + [str(a).strip().lower() for a in (file_cfg.get("ethereum") or []) if str(a).strip()]
            + [a.lower() for a in _env_list("ADMIN_EVM")])
     source = content_source()
     space = os.environ.get("STORYBLOK_SPACE_ID") or "297555447568250"

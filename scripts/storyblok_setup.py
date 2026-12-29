@@ -108,6 +108,8 @@ ORG_SCHEMA = {
                     {"value": "price_desc", "name": "Price high → low"}],
     },
     "default_sale": {"type": "boolean", "pos": 6, "display_name": "For sale only by default"},
+    "admin_tezos": {"type": "textarea", "pos": 7, "display_name": "Admin wallets — Tezos (one tz… per line)"},
+    "admin_ethereum": {"type": "textarea", "pos": 8, "display_name": "Admin wallets — Ethereum (one 0x… per line)"},
 }
 
 LINK_SCHEMA = {
@@ -146,6 +148,7 @@ def seed_about_content():
 
 def seed_org_content():
     org = _read(os.path.join(DATA, "organization.json"), {})
+    admins = _read(os.path.join(DATA, "admins.json"), {})
     df = org.get("default_filter") or {}
     renames = org.get("collection_renames") or {}
     order = org.get("collection_order") or []
@@ -161,6 +164,8 @@ def seed_org_content():
         "default_collection": df.get("collection") or "all",
         "default_sort": df.get("sort") or "newest",
         "default_sale": bool(df.get("sale")),
+        "admin_tezos": "\n".join(admins.get("tezos") or []),
+        "admin_ethereum": "\n".join(admins.get("ethereum") or []),
     }
 
 

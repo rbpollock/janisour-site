@@ -93,7 +93,7 @@
         callout.hidden = false;
         callout.innerHTML = '<h3>Content is managed in Storyblok</h3>' +
           '<p class="adm-note" style="margin:0 0 12px">Edit the <b>about</b> and <b>organisation</b> stories in Storyblok space <b>' + esc(c.storyblok_space || '') +
-          '</b> and publish. The gallery reads published content through the Storyblok Content API (60 s cache), so changes are live without a redeploy.</p>' +
+          '</b> and publish. The gallery reads published content through the Storyblok Content API (60 s cache), so changes are live without a redeploy. Admin wallets live in the same story (<code>admin_tezos</code> / <code>admin_ethereum</code>).</p>' +
           (c.storyblok_editor ? '<div class="adm-actions" style="margin-top:0"><a class="adm-btn" href="' + esc(c.storyblok_editor) + '" target="_blank" rel="noopener">Open Storyblok editor ↗</a></div>' : '');
       } else if (c.backend === 'readonly') {
         callout.hidden = false;
@@ -237,6 +237,9 @@
         ordered.map((x, i) => '<span style="white-space:nowrap">' + (i + 1) + '. ' + esc(renames[x.slug] || x.name) + (hidden.has(x.slug) ? ' <span style="opacity:.45">(hidden)</span>' : '') + '</span>').join(' &nbsp;·&nbsp; ') +
         '</div>');
     }
+    const wallets = [...(c.tezos || []), ...(c.ethereum || [])];
+    bits.push('<p class="adm-note" style="margin:12px 0 0">Admin wallets: <span style="font-family:monospace;font-size:11px">' + (wallets.length ? wallets.map(esc).join(', ') : '—') + '</span><br>' +
+      (c.storyblok ? 'Add or remove admins by editing <code>admin_tezos</code> / <code>admin_ethereum</code> (one address per line) in the organisation story.' : 'Add or remove admins in data/admins.json or the ADMIN_TEZ / ADMIN_EVM env vars.') + '</p>');
     ro.innerHTML = bits.join('');
     ro.dataset.filled = '1';
   }

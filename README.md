@@ -165,8 +165,9 @@ it through the Storyblok Content API.
   (`slug | Display name` per line), `hidden_collections` (one slug per line),
   `default_platform` (`all` / `objkt` / `transient`), `default_collection`
   (slug or `all`), `default_sort` (`newest` / `oldest` / `az` / `price_asc` /
-  `price_desc`), `default_sale` (boolean). Applied server-side in
-  `gallery_core.get_catalog()`.
+  `price_desc`), `default_sale` (boolean), and the admin wallet list
+  `admin_tezos` / `admin_ethereum` (one address per line). Applied
+  server-side in `gallery_core.get_catalog()` / `get_admin_config()`.
 - The artwork catalogue itself is not in Storyblok — `data/catalog.json` is
   generated from objkt.com + transient.xyz by `scripts/catalog.py`.
 
@@ -194,16 +195,22 @@ still edit `data/about.json` / `data/organization.json` through `/admin`, and a
 hosted build without a token serves the bundled JSON read-only.
 
 **Admin button when a wallet connects.** `/api/admin/config` publishes the
-editor allowlist (`data/admins.json`, merged with comma-separated `ADMIN_TEZ`
-and `ADMIN_EVM` env vars). On the wall, after any wallet connection the client
-compares the connected Tezos (`tz…`) and EVM (`0x…`) addresses against that
-list and reveals an **Admin** link in the top bar only for matches; it hides
-again on disconnect. The allowlist ships with Janis's Tezos address
-(`tz1gDzSR3djNf3fqZQ55Hp6BZUtvijoMfjU1`); add your own address to
-`data/admins.json` (or the env vars) to see the button from your wallet.
-`/admin` is a status/ops page: when Storyblok is connected, the About and
-Organisation tabs show a read-only summary and link to the Storyblok editor;
+editor allowlist, merged from three sources: the Storyblok `organisation`
+story fields `admin_tezos` / `admin_ethereum` (one address per line — this is
+how an admin adds or removes other admins: edit the story in Storyblok and
+publish), `data/admins.json`, and comma-separated `ADMIN_TEZ` / `ADMIN_EVM`
+env vars. On the wall, after any wallet connection the client compares the
+connected Tezos (`tz…`) and EVM (`0x…`) addresses against that list and
+reveals an **Admin** link in the top bar only for matches; it hides again on
+disconnect. The allowlist currently includes Janis's Tezos address and the two
+additional admin wallets (`tz1a8GUTsC9SiwdRMRiDfUYJaSv4zTbwS7YW`,
+`tz1PzkXcRZFnCpDCBGpvhjUSR5esmEVu85CL`). `/admin` is a status/ops page: when
+Storyblok is connected, the About and Organisation tabs show a read-only
+summary (including the admin wallets) and link to the Storyblok editor;
 Print requests and the Catalogue tab (with local re-scan) remain available.
+Adding admins from inside `/admin` itself would require a server-side write
+path (e.g. a Storyblok Management API token plus wallet-signed login) — the
+Storyblok story is the write path today.
 
 ## API reference
 
