@@ -243,18 +243,18 @@ def main():
         print("Access tokens found: %d" % len(keys))
         for k in keys:
             name = str(k.get("name") or "")
-            level = str(k.get("access_level") or k.get("type") or "").lower()
+            level = str(k.get("access_level") or k.get("access") or k.get("type") or "").lower()
             tok = str(k.get("token") or "")
             print("  - %-28s level=%-10s token=%s…" % (name[:28], level or "?", tok[:8]))
             if not public_token and ("public" in level or "public" in name.lower()):
                 public_token = tok
-        if not public_token and keys:
-            # Storyblok often labels the first token "Public" or has no name — fall back to a token that is not preview
-            for k in keys:
-                tok = str(k.get("token") or "")
-                if tok and "preview" not in str(k.get("name") or "").lower() and str(k.get("access_level") or "").lower() != "preview":
-                    public_token = tok
-                    break
+    if not public_token:
+        # Personal access tokens get 403 on /api_keys ("does not support this token type");
+        # the space object exposes its default public token as first_token.
+        ft = sp.get("first_token")
+        if isinstance(ft, str) and ft:
+            public_token = ft
+            print("Using space.first_token as the public Content API token (api_keys HTTP %s)." % status)
     if not public_token:
         print("Could not find a public access token. Copy it from Storyblok → Settings → Access Tokens.", file=sys.stderr)
         sys.exit(1)

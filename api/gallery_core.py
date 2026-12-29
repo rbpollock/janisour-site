@@ -74,7 +74,7 @@ def _cached_json(path, key, loader, default=None):
     return value
 
 
-def curl_json(method, url, payload=None, headers=None, timeout=60):
+def curl_json(method, url, payload=None, headers=None, timeout=60, follow=False):
     """HTTP via curl (reliable in this sandbox). Returns (status, parsed_json)."""
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as tf:
         if payload is not None:
@@ -82,7 +82,11 @@ def curl_json(method, url, payload=None, headers=None, timeout=60):
         body_path = tf.name
     with tempfile.NamedTemporaryFile(delete=False) as of:
         out_path = of.name
-    cmd = ["curl", "-sS", "-m", str(timeout), "-X", method, "-o", out_path, "-w", "%{http_code}"]
+    cmd = ["curl", "-sS", "-m", str(timeout), "-o", out_path, "-w", "%{http_code}"]
+    if follow:
+        cmd.append("-L")
+    if method != "GET":
+        cmd += ["-X", method]
     for k, v in (headers or {}).items():
         cmd += ["-H", "%s: %s" % (k, v)]
     if payload is not None:
@@ -139,7 +143,7 @@ def _storyblok_story(slug):
     version = os.environ.get("STORYBLOK_VERSION", "published")
     url = ("https://%s.storyblok.com/v2/cdn/stories/%s?token=%s&version=%s"
            % (region, slug, token, version))
-    status, data = curl_json("GET", url, timeout=20)
+    status, data = curl_json("GET", url, timeout=20, follow=True)
     if status != 200 or not isinstance(data, dict) or "story" not in data:
         return None
     return data["story"]
