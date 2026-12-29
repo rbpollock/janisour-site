@@ -18,6 +18,7 @@ Usage: python3 scripts/catalog.py [--refresh-images] [--skip-images]
 import concurrent.futures as cf
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -486,8 +487,122 @@ def process_images(entries, force=False, skip=False):
     return entries
 
 
+# ------------------------------------------------------------------- videos
+VIDEO_DIR = os.path.join(ART, "v")
+
+
+def video_cid(entry):
+    uri = entry.get("artifact_uri") or ""
+    if uri.startswith("ipfs://"):
+        return uri.replace("ipfs://", "", 1).strip("/")
+    if "/ipfs/" in uri:
+        return uri.split("/ipfs/", 1)[1].strip("/")
+    return None
+
+
+def video_filename(entry):
+    cid = video_cid(entry)
+    if cid:
+        safe = "".join(ch for ch in cid if ch.isalnum() or ch in "-_")
+        if safe:
+            return safe + ".mp4"
+    return entry["uid"] + ".mp4"
+
+
+def transcode_video(src, dest):
+    """Re-encode to a web-friendly H.264 mp4 (<=1280px long edge, faststart)."""
+    if not shutil.which("ffmpeg"):
+        return False
+    tmp = dest + ".tmp.mp4"
+    vf = "scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", src, "-vf", vf,
+           "-c:v", "libx264", "-preset", "medium", "-crf", "26", "-pix_fmt", "yuv420p",
+           "-movflags", "+faststart", "-c:a", "aac", "-b:a", "96k", tmp]
+    code, _, err = run(cmd, timeout=600)
+    if code == 0 and os.path.exists(tmp) and os.path.getsize(tmp) > 2048:
+        os.replace(tmp, dest)
+        return True
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    print("  ! video transcode failed for %s: %s"
+          % (os.path.basename(dest), (err or b"").decode("utf-8", "replace")[-200:]))
+    return False
+
+
+def process_videos(entries, force=False, skip=False):
+    """Mirror video works locally (deduped by IPFS CID) as web-friendly mp4."""
+    os.makedirs(VIDEO_DIR, exist_ok=True)
+    for e in entries:
+        e["video"] = None
+    targets = {}
+    for e in entries:
+        if (e.get("mime") or "").startswith("video/") or e.get("media_type") == "video":
+            targets.setdefault(video_filename(e), []).append(e)
+    if not targets:
+        return entries
+
+    def work(fn, group):
+        dest = os.path.join(VIDEO_DIR, fn)
+        if skip:
+            return fn, ("cached" if os.path.exists(dest) else "failed")
+        if not force and os.path.exists(dest) and os.path.getsize(dest) > 2048:
+            return fn, "cached"
+        e = group[0]
+        candidates = []
+        for uri in (e.get("artifact_uri"), e.get("display_uri")):
+            if not uri:
+                continue
+            if uri.startswith("http"):
+                candidates.append(uri)
+            else:
+                path = ipfs_to_https(uri)
+                if path:
+                    candidates.extend(g + path for g in IPFS_GATEWAYS)
+        data = fetch_bytes(candidates, timeout=240)
+        if not data:
+            print("  ! video download failed for %s" % e["uid"])
+            return fn, "failed"
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+            tf.write(data)
+            src = tf.name
+        try:
+            ok = transcode_video(src, dest)
+            if not ok and data[4:8] == b"ftyp":
+                os.replace(src, dest)
+                ok = os.path.exists(dest)
+            if ok:
+                print("  video %s: %.1f MB -> %.1f MB"
+                      % (fn[:28], len(data) / 1e6, os.path.getsize(dest) / 1e6))
+            else:
+                print("  ! video %s could not be converted" % e["uid"])
+        finally:
+            if os.path.exists(src):
+                try:
+                    os.remove(src)
+                except OSError:
+                    pass
+        return fn, ("ok" if os.path.exists(dest) and os.path.getsize(dest) > 2048 else "failed")
+
+    results = {}
+    with cf.ThreadPoolExecutor(max_workers=3) as pool:
+        futs = {pool.submit(work, fn, group): fn for fn, group in targets.items()}
+        for fut in cf.as_completed(futs):
+            fn, status = fut.result()
+            results[fn] = status
+    for fn, group in targets.items():
+        if results.get(fn) in ("ok", "cached"):
+            for e in group:
+                e["video"] = {"src": "data/art/v/" + fn, "mime": "video/mp4",
+                              "bytes": os.path.getsize(os.path.join(VIDEO_DIR, fn))}
+    print("videos: %d files for %d works -> %s"
+          % (len(targets), sum(len(g) for g in targets.values()), VIDEO_DIR))
+    return entries
+
+
 # -------------------------------------------------------------------- build
-def build(refresh_images=False, skip_images=False):
+def build(refresh_images=False, skip_images=False, refresh_videos=False, skip_videos=False):
     os.makedirs(DATA, exist_ok=True)
     objkt_tokens = fetch_objkt(force=True)
     transient_items = fetch_transient(force=True)
@@ -497,6 +612,7 @@ def build(refresh_images=False, skip_images=False):
     entries.sort(key=lambda e: (e.get("created_at") or ""), reverse=True)
 
     entries = process_images(entries, force=refresh_images, skip=skip_images)
+    entries = process_videos(entries, force=refresh_videos, skip=skip_videos)
 
     # stable ids
     for e in entries:
@@ -548,6 +664,7 @@ def build(refresh_images=False, skip_images=False):
                 "for_sale": sum(1 for e in entries if e.get("listing")),
                 "collections": len(col_list),
                 "images_missing": len(missing),
+                "videos": sum(1 for e in entries if e.get("video")),
             },
             "platforms": platforms,
             "collections": col_list,
@@ -564,4 +681,5 @@ def build(refresh_images=False, skip_images=False):
 
 if __name__ == "__main__":
     args = set(sys.argv[1:])
-    build(refresh_images="--refresh-images" in args, skip_images="--skip-images" in args)
+    build(refresh_images="--refresh-images" in args, skip_images="--skip-images" in args,
+          refresh_videos="--refresh-videos" in args, skip_videos="--skip-videos" in args)

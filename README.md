@@ -13,12 +13,17 @@ single click away from every artwork's details, checkout and print options.
 
 - **Full collection, both platforms** — 431 works (429 objkt.com on Tezos,
   2 transient.xyz on Ethereum), catalogued from the live indexers with every
-  image mirrored locally (thumb + 1600 px detail, WebP).
+  image mirrored locally (thumb + 1600 px detail, WebP) and all 18 video works
+  mirrored as web-friendly H.264 mp4 (16 files, deduped by IPFS CID, 32 MB).
+  Videos autoplay muted in the opened work (with a Sound on/off toggle) and
+  play with controls in the mobile detail sheet.
 - **Elastic wall** — all works in one no-scroll grid; open a work to see it at
   full aspect with the wall recomposing around it; `←` / `→` to step through;
   `Esc` to close; `/` or `S` for the Index.
 - **Index & filters** — search, platform chips, for-sale toggle, sort, and all
-  29 collections with counts. Each state is deep-linkable
+  29 collections with counts that recalculate immediately for the active
+  platform / for-sale / search filters (toggling “For sale only” turns the
+  list from 431 → 237 right away). Each state is deep-linkable
   (`?c=step&platform=objkt&sale=1&q=...&sort=...&work=objkt-...`).
 - **Detail view** — created date, editions, owners, token, description,
   creator/collaborator, original platform link, plus checkout & print.
@@ -36,8 +41,10 @@ single click away from every artwork's details, checkout and print options.
 - **About view** — separate About tile that opens a typographic black panel,
   plus **`/admin` content management**: edit About (identity, paragraphs,
   links), organise collections (order, rename, hide, default filter), review
-  print requests, and re-scan the catalogue. Storyblok is supported as the
-  About source when `STORYBLOK_TOKEN` is set.
+  print requests, and re-scan the catalogue.
+- **Wallet-gated Admin shortcut** — connecting a wallet on the editor
+  allowlist (`data/admins.json`, extensible with `ADMIN_TEZ` / `ADMIN_EVM`)
+  reveals an **Admin** button in the top bar that links to `/admin`.
 
 ## Quick start (local)
 
@@ -65,13 +72,20 @@ Pillow (`PIL`) and the `curl` binary. No API keys are required.
   (`ipfs.transientusercontent.xyz`, `ipfs.filebase.io`,
   `gateway.pinata.cloud`, `w3s.link`, `ipfs.io`, `dweb.link`). The wall never
   depends on a live gateway.
-- Re-running is incremental and idempotent: existing images are reused, only
-  new ones are fetched. Run it from the CLI or press **Re-scan catalogue** on
-  the admin's Catalogue tab (spawns the script in the background).
+- **Videos** → each `video/*` work's `artifact_uri` is fetched and transcoded
+  with ffmpeg to H.264/AAC mp4 (≤1280 px, CRF 26, `+faststart`) into
+  `data/art/v/<cid>.mp4`; duplicates sharing a CID are stored once. Entries
+  get a `video: {src, mime, bytes}` field used by the detail view.
+- Re-running is incremental and idempotent: existing images and videos are
+  reused, only new ones are fetched. Run it from the CLI or press **Re-scan
+  catalogue** on the admin's Catalogue tab (spawns the script in the
+  background).
 
 ```bash
-python3 scripts/catalog.py                # fetch + mirror + rebuild
-python3 scripts/catalog.py --skip-images  # rebuild metadata only
+python3 scripts/catalog.py                # fetch + mirror images & videos + rebuild
+python3 scripts/catalog.py --skip-images  # rebuild metadata only (reuse images)
+python3 scripts/catalog.py --skip-videos  # skip video download/transcode
+python3 scripts/catalog.py --refresh-videos
 ```
 
 ## Wallets & objkt checkout
@@ -138,25 +152,64 @@ transient.xyz currently opens their listing page.
 
 Recent requests are visible in `/admin` → **Print**.
 
-## Content management & Storyblok
+## Content management, admin button & storage options
+
+The content manager lives at `/admin` (`admin.html` + `admin.js`) and edits two
+JSON documents:
 
 - `data/about.json` — About panel content (title, name, handle, tagline,
-  paragraphs, links, contact, footer). Editable in `/admin` → **About**.
+  paragraphs, links, contact, footer).
 - `data/organization.json` — `collection_order`, `collection_renames`,
-  `hidden_collections`, `default_filter` (platform / collection / sort / sale).
-  Editable in `/admin` → **Organisation** (order arrows, rename, visible
-  checkbox, defaults). Applied server-side in `gallery_core.get_catalog()`.
-- **Storyblok** (optional): set `STORYBLOK_TOKEN` (Content API token) and
-  optionally `STORYBLOK_ABOUT_SLUG` (default `about`) and `STORYBLOK_REGION`
-  (`api` | `us` | `eu`). The server reads
-  `https://<region>.storyblok.com/v2/cdn/stories/<slug>` and maps fields:
-  `title`, `name`, `handle`, `tagline`, `paragraphs` (string, blank-line
-  separated, or a rich-text `body` doc), `links` (array of `{label,url}`),
-  `contact`, `footer`. When Storyblok is active the local About editor is
-  read-only and shows the source.
+  `hidden_collections`, `default_filter` (platform / collection / sort / sale),
+  applied server-side in `gallery_core.get_catalog()`.
 
-On Vercel the filesystem is read-only, so `/admin` saves are disabled there
-with a clear message; edit locally and redeploy, or manage About in Storyblok.
+Every save goes through one of three storage backends, chosen automatically:
+
+| Backend | When | Behaviour |
+| --- | --- | --- |
+| **Local files** | default when running `server.py` | writes `data/*.json` directly; changes appear on the next page load |
+| **GitHub commits** | hosted, with `GITHUB_TOKEN` + `GITHUB_REPO` | builds the new JSON and commits `data/about.json` / `data/organization.json` via the GitHub Contents API; Vercel's Git integration redeploys and the live site updates in ~1 min |
+| **Read-only** | hosted, no GitHub env | `/admin` shows a read-only notice |
+
+**GitHub storage setup (recommended for hosted editing):**
+- `GITHUB_TOKEN` — fine-grained PAT with `Contents: Read and write` on the repo
+- `GITHUB_REPO` — e.g. `rbpollock/janisour-site`
+- `GITHUB_BRANCH` — default `main`
+- `ADMIN_PASSCODE` — passcode shown in the `/admin` unlock form
+- `ADMIN_SECRET` — long random string used to HMAC-sign the 12-hour
+  `janis_admin` HttpOnly session cookie
+
+With GitHub storage active the hosted API requires a valid admin session for
+writes (`POST /api/about`, `POST /api/organization` return 403 otherwise);
+`POST /api/admin/login` verifies the passcode and sets the cookie, and
+`POST /api/admin/logout` clears it. In this mode `/admin` shows an unlock card
+and a **Sign out** link.
+
+**Admin button when a wallet connects.** `/api/admin/config` publishes the
+editor allowlist (`data/admins.json`, merged with comma-separated `ADMIN_TEZ`
+and `ADMIN_EVM` env vars). On the wall, after any wallet connection the client
+compares the connected Tezos (`tz…`) and EVM (`0x…`) addresses against that
+list and reveals an **Admin** link in the top bar only for matches; it hides
+again on disconnect. The allowlist intentionally ships with Janis's Tezos
+address (`tz1gDzSR3djNf3fqZQ55Hp6BZUtvijoMfjU1`); add your own address to
+`data/admins.json` (or the env vars) to see the button from your wallet. This
+check is a UI gate only — hosted write security comes from the passcode
+session above. A future hardening step is replacing the passcode with a
+wallet-signed login (TZIP-10 `sign` / SIWE), verified server-side.
+
+**Storyblok (optional, About only):** set `STORYBLOK_TOKEN` (Content API
+token) and optionally `STORYBLOK_ABOUT_SLUG` (default `about`) and
+`STORYBLOK_REGION` (`api` | `us` | `eu`). The server reads
+`https://<region>.storyblok.com/v2/cdn/stories/<slug>` and maps fields:
+`title`, `name`, `handle`, `tagline`, `paragraphs` (string, blank-line
+separated, or a rich-text `body` doc), `links` (array of `{label,url}`),
+`contact`, `footer`. When Storyblok is active the local About editor is
+read-only and shows the source.
+
+**Other options considered:** Vercel Blob / KV (or Supabase) would give instant
+writes without a redeploy via a similar small adapter in `gallery_core.py`;
+Storyblok would also cover collections/layout by mapping its fields onto the
+`organization.json` shape. Both are drop-in behind the same `/admin` UI.
 
 ## API reference
 
@@ -164,8 +217,11 @@ with a clear message; edit locally and redeploy, or manage About in Storyblok.
 | --- | --- | --- |
 | GET | `/api/catalog` | catalogue + organisation (collections ordered/renamed/hidden) |
 | GET | `/api/about` | About content (Storyblok or local) |
-| POST | `/api/about` | save About content (local server only) |
+| POST | `/api/about` | save About content (local, or admin session + GitHub storage) |
 | GET/POST | `/api/organization` | read / save organisation overrides |
+| GET | `/api/admin/config` | editor wallet allowlist, storage backend, session state |
+| POST | `/api/admin/login` | `{passcode}` → HttpOnly admin session cookie (hosted) |
+| POST | `/api/admin/logout` | clear the admin session |
 | GET | `/api/print/options` | sizes, papers, countries, note |
 | POST | `/api/print/quote` | `{uid,size,paper,qty,country}` → price breakdown |
 | POST | `/api/print/order` | quote + `customer{...}` → reference |
@@ -206,14 +262,15 @@ vercel --yes --prod --scope rbpollocks-projects
 ```
 
 `api/gallery_core.py` and `data/*.json` are bundled into every function
-automatically (they are part of the uploaded source tree). On the hosted
-deployment the filesystem is read-only: `/admin` saves and catalogue re-scans
-are disabled with an explanatory message; use the local server for editing or
-connect Storyblok.
+automatically (they are part of the uploaded source tree). `data/art/v/*.mp4`
+are served as static assets (Vercel static supports HTTP Range requests for
+video; the local `server.py` also implements `Range`/`206`).
 
-Environment variables (all optional): `STORYBLOK_TOKEN`,
-`STORYBLOK_ABOUT_SLUG`, `STORYBLOK_REGION`, `PRINT_PROVIDER`,
-`PRODIGI_API_KEY`, `PUBLIC_BASE_URL`, `PORT` (local, default 8771).
+Environment variables (all optional): `ADMIN_TEZ`, `ADMIN_EVM`,
+`ADMIN_PASSCODE`, `ADMIN_SECRET`, `GITHUB_TOKEN`, `GITHUB_REPO`,
+`GITHUB_BRANCH`, `STORYBLOK_TOKEN`, `STORYBLOK_ABOUT_SLUG`,
+`STORYBLOK_REGION`, `PRINT_PROVIDER`, `PRODIGI_API_KEY`,
+`PUBLIC_BASE_URL`, `PORT` (local, default 8771).
 
 ## Project layout
 
@@ -230,7 +287,8 @@ wallet/verify-buy.mjs            fulfill_ask encoding dry-run for all marketplac
 vendor/janis-wallet.js           prebuilt wallet bridge (lazy-loaded)
 data/catalog.json                baked catalogue (431 works)
 data/art/, data/art/t/           mirrored images (detail / wall thumbs)
-data/about.json, organization.json, print_products.json
+data/art/v/                      mirrored video works (H.264 mp4, deduped by CID)
+data/about.json, organization.json, print_products.json, admins.json
 data/print_orders.json           created at runtime (local studio requests)
 ```
 
@@ -239,10 +297,13 @@ data/print_orders.json           created at runtime (local studio requests)
 - **transient.xyz order book** — EVM wallet connection is ready; the purchase
   call (auction bid / buy-now against Transient's auction contract) is the
   next integration. Listings currently deep-link to transient.xyz.
-- **Video works** (18 mp4 pieces): the wall and detail show the cached still
-  image; detail links to the original media through the IPFS gateway.
-- **Admin auth** — `/admin` is local-only and unauthenticated by design; on
-  Vercel it is read-only. Add auth if you ever expose writes publicly.
+- **Video works** — 18 mp4 pieces (16 unique files) are mirrored locally and
+  transcoded to web-friendly H.264; the opened work plays muted & looped (Sound
+  on/off toggle in the detail panel) and the mobile detail sheet plays with
+  native controls. The original IPFS media link is still available.
+- **Admin auth** — local `/admin` is open by design (same machine); hosted
+  writes go through the passcode session + GitHub storage. Wallet-signature
+  login is the planned upgrade.
 - **Storyblok content organisation** — About is wired; if you want Storyblok
   to also drive collections/layout, `organization.json` is the natural
   mapping point (same shape as a Storyblok story's content fields).

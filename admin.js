@@ -22,18 +22,95 @@
 
   // ------------------------------------------------------------------ tabs
   const TABS = ['about', 'organisation', 'print', 'catalogue'];
+  let adminCfg = null;
+  let currentTab = 'about';
+  const shortAddr = (a) => (a && a.length > 12 ? a.slice(0, 6) + '…' + a.slice(-4) : a || '');
+  const isLocked = () => !!(adminCfg && adminCfg.auth_required && !adminCfg.authed);
+
+  function applyVisibility() {
+    const locked = isLocked();
+    TABS.forEach((t) => { $('#tab-' + t).hidden = locked || t !== currentTab; });
+  }
+
   function showTab(name) {
     if (!TABS.includes(name)) name = 'about';
+    currentTab = name;
     TABS.forEach((t) => {
-      $('#tab-' + t).hidden = t !== name;
       const btn = document.querySelector('.adm-tab[data-tab="' + t + '"]');
       if (btn) btn.classList.toggle('on', t === name);
     });
+    applyVisibility();
     if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
+    if (isLocked()) return;
     if (name === 'print') loadPrint();
     if (name === 'catalogue') loadCatalogue();
     if (name === 'organisation') loadOrganisation();
   }
+
+  async function loadAdminConfig() {
+    try { adminCfg = await api('/api/admin/config'); }
+    catch (e) {
+      adminCfg = { backend: 'local', writable: true, auth_required: false, authed: true, tezos: [], ethereum: [] };
+    }
+    renderSession();
+    return adminCfg;
+  }
+
+  function renderSession() {
+    const c = adminCfg || {};
+    const el = $('#adm-session');
+    const backendLabel = c.backend === 'github'
+      ? 'GitHub commits → ' + (c.repo || 'repo')
+      : c.backend === 'readonly'
+        ? 'Read-only (no storage configured on this deployment)'
+        : 'Local files (data/*.json)';
+    const parts = ['Storage: <b>' + esc(backendLabel) + '</b>'];
+    if (c.storyblok) parts.push('About: <b>Storyblok</b>');
+    if (c.backend === 'github' && (!c.passcode_configured || !c.secret_configured)) {
+      parts.push('<b style="color:#a11">Set ADMIN_PASSCODE and ADMIN_SECRET to enable saving</b>');
+    }
+    const editors = [];
+    if ((c.tezos || []).length) editors.push('Tezos ' + c.tezos.map(shortAddr).join(', '));
+    if ((c.ethereum || []).length) editors.push('EVM ' + c.ethereum.map(shortAddr).join(', '));
+    if (editors.length) parts.push('Editor wallets: <b>' + esc(editors.join(' · ')) + '</b>');
+    if (el) el.innerHTML = parts.join(' &nbsp;·&nbsp; ');
+
+    const locked = isLocked();
+    $('#adm-lock').hidden = !locked;
+    $('#adm-logout').hidden = !(c.auth_required && c.authed);
+    const orgBtn = $('#org-save');
+    if (orgBtn) {
+      orgBtn.disabled = !c.writable;
+      orgBtn.title = c.writable ? '' : 'Read-only deployment — configure GitHub storage or edit locally.';
+    }
+    applyVisibility();
+  }
+
+  $('#adm-lock-form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const status = $('#adm-lock-status');
+    const btn = $('#adm-unlock');
+    btn.disabled = true;
+    setStatus(status, 'Unlocking…');
+    try {
+      await postJSON('/api/admin/login', { passcode: $('#adm-passcode').value });
+      $('#adm-passcode').value = '';
+      await loadAdminConfig();
+      try { await loadAbout(); } catch (e) { /* ignore */ }
+      showTab(currentTab);
+      setStatus(status, 'Unlocked ✓', 'ok');
+    } catch (err) {
+      setStatus(status, String(err.message || err), 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#adm-logout').addEventListener('click', async () => {
+    try { await postJSON('/api/admin/logout', {}); } catch (e) { /* ignore */ }
+    await loadAdminConfig();
+    showTab('about');
+  });
   $$('.adm-tab').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
   // ------------------------------------------------------------------ about
@@ -103,9 +180,13 @@
     try {
       const saved = await postJSON('/api/about', payload);
       aboutData = saved;
-      setStatus(status, 'Saved ✓ Visible on the site now.', 'ok');
+      const viaGithub = saved.saved === 'github';
+      setStatus(status, viaGithub
+        ? 'Saved ✓ Committed to GitHub — the live site updates after the next deploy (~1 min).'
+        : 'Saved ✓ Visible on the site now.', 'ok');
       const src = $('#about-source');
-      src.innerHTML = 'Source: <b>local JSON (data/about.json)</b>' + (saved.updated_at ? ' · updated ' + esc(saved.updated_at.replace('T', ' ').slice(0, 16)) + ' UTC' : '');
+      src.innerHTML = 'Source: <b>' + (viaGithub ? 'GitHub (data/about.json on ' + esc(saved.commit_branch || adminCfg && adminCfg.repo || 'repo') + ')' : 'local JSON (data/about.json)') + '</b>' +
+        (saved.updated_at ? ' · updated ' + esc(saved.updated_at.replace('T', ' ').slice(0, 16)) + ' UTC' : '');
     } catch (err) {
       setStatus(status, String(err.message || err), 'err');
     } finally {
@@ -189,8 +270,11 @@
     btn.disabled = true;
     setStatus(status, 'Saving…');
     try {
-      await postJSON('/api/organization', payload);
-      setStatus(status, 'Saved ✓ The site uses this on next load.', 'ok');
+      const res = await postJSON('/api/organization', payload);
+      const viaGithub = res && res.saved === 'github';
+      setStatus(status, viaGithub
+        ? 'Saved ✓ Committed to GitHub — the live site updates after the next deploy (~1 min).'
+        : 'Saved ✓ The site uses this on next load.', 'ok');
       await loadOrganisation();
     } catch (err) {
       setStatus(status, String(err.message || err), 'err');
@@ -301,6 +385,7 @@
 
   // --------------------------------------------------------------------- boot
   async function boot() {
+    await loadAdminConfig();
     try {
       await loadAbout();
     } catch (err) {

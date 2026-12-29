@@ -75,10 +75,25 @@
         <button class="adm-tab" data-tab="catalogue">Catalogue</button>
       </nav>
     </div>
-    <a class="adm-link" href="/" target="_blank">View site ↗</a>
+    <div style="display:flex;align-items:center;gap:16px">
+      <button class="adm-link" id="adm-logout" hidden style="background:none;border:0;padding:0;cursor:pointer">Sign out</button>
+      <a class="adm-link" href="/" target="_blank">View site ↗</a>
+    </div>
   </header>
 
   <main class="adm-wrap">
+    <div id="adm-session" class="adm-source" style="margin-bottom:14px"></div>
+
+    <div id="adm-lock" class="adm-card" hidden>
+      <h3>Editor access</h3>
+      <p class="adm-note" style="margin-top:0">This deployment saves edits by committing to GitHub, so the editor is protected. Enter the admin passcode to unlock it in this browser (valid for 12 hours). In the gallery, the Admin shortcut only appears when a connected wallet is on the editor allowlist.</p>
+      <form id="adm-lock-form" class="adm-actions" style="margin-top:12px">
+        <input id="adm-passcode" type="password" autocomplete="current-password" placeholder="Admin passcode" style="font:13px Helvetica,Arial,sans-serif;border:1px solid rgba(17,17,17,.3);padding:8px 9px;min-width:220px">
+        <button type="submit" class="adm-btn" id="adm-unlock">Unlock editor</button>
+        <span class="adm-status" id="adm-lock-status"></span>
+      </form>
+    </div>
+
     <!-- ABOUT -->
     <section id="tab-about">
       <div class="adm-source" id="about-source"></div>

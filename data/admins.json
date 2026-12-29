@@ -1,0 +1,7 @@
+{
+  "tezos": [
+    "tz1gDzSR3djNf3fqZQ55Hp6BZUtvijoMfjU1"
+  ],
+  "ethereum": [],
+  "note": "Wallets that see the Admin button when connected. Janis's Tezos address is listed; add yours here (or set ADMIN_TEZ / ADMIN_EVM env vars, comma-separated). This list only controls the UI shortcut \u2014 hosted edits also require the admin passcode session."
+}

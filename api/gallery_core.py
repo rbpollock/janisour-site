@@ -8,6 +8,9 @@ editorial organisation (data/organization.json), serves the About content
 quotes/orders (Prodigi adapter when PRINT_PROVIDER=prodigi + PRODIGI_API_KEY,
 otherwise a local "studio" request log).
 """
+import base64
+import hashlib
+import hmac
 import json
 import os
 import random
@@ -26,6 +29,7 @@ DATA = os.path.join(BASE, "data")
 CATALOG_PATH = os.path.join(DATA, "catalog.json")
 ABOUT_PATH = os.path.join(DATA, "about.json")
 ORG_PATH = os.path.join(DATA, "organization.json")
+ADMINS_PATH = os.path.join(DATA, "admins.json")
 PRINT_PRODUCTS_PATH = os.path.join(DATA, "print_products.json")
 PRINT_ORDERS_PATH = ("/tmp/print_orders.json" if IS_VERCEL else os.path.join(DATA, "print_orders.json"))
 PRINT_ORDERS_MAX = 200
@@ -250,14 +254,151 @@ def get_about():
     about = _cached_json(ABOUT_PATH, "about", lambda: _read_json(ABOUT_PATH, {})) or {}
     about = dict(about)
     about["source"] = "local"
-    about["editable"] = not IS_VERCEL
+    about["editable"] = (not IS_VERCEL) or storage_backend() == "github"
     about["storyblok"] = bool(os.environ.get("STORYBLOK_TOKEN"))
+    about["saved"] = storage_backend()
     return about
 
 
-def save_about(payload):
+# -------------------------------------------------------------------- admin
+ADMIN_COOKIE = "janis_admin"
+_LOCAL_ADMIN_SECRET = None
+
+
+def _env_list(name):
+    return [x.strip() for x in (os.environ.get(name) or "").split(",") if x.strip()]
+
+
+def storage_backend():
+    """local files (dev) | github commits (hosted, configured) | readonly."""
+    if not IS_VERCEL:
+        return "local"
+    if os.environ.get("GITHUB_TOKEN") and os.environ.get("GITHUB_REPO"):
+        return "github"
+    return "readonly"
+
+
+def _admin_secret():
+    secret = os.environ.get("ADMIN_SECRET")
+    if secret:
+        return secret
     if IS_VERCEL:
-        return False, "This deployment is read-only. Edit content in Storyblok or locally and redeploy."
+        return None
+    global _LOCAL_ADMIN_SECRET
+    if not _LOCAL_ADMIN_SECRET:
+        _LOCAL_ADMIN_SECRET = os.urandom(32).hex()
+    return _LOCAL_ADMIN_SECRET
+
+
+def get_admin_config(cookie_header=None):
+    """Public admin settings: wallet allowlist, storage backend, session state."""
+    file_cfg = _read_json(ADMINS_PATH, {}) or {}
+    tez = [str(a).strip() for a in (file_cfg.get("tezos") or []) if str(a).strip()] + _env_list("ADMIN_TEZ")
+    evm = [str(a).strip().lower() for a in (file_cfg.get("ethereum") or []) if str(a).strip()] + [a.lower() for a in _env_list("ADMIN_EVM")]
+    tez = list(dict.fromkeys(tez))
+    evm = list(dict.fromkeys(evm))
+    backend = storage_backend()
+    auth_required = bool(IS_VERCEL and backend == "github")
+    return {
+        "tezos": tez,
+        "ethereum": evm,
+        "backend": backend,
+        "repo": (os.environ.get("GITHUB_REPO") or "") if backend == "github" else "",
+        "writable": backend in ("local", "github"),
+        "auth_required": auth_required,
+        "authed": (not auth_required) or admin_session_valid(cookie_header),
+        "passcode_configured": bool(os.environ.get("ADMIN_PASSCODE")),
+        "secret_configured": bool(os.environ.get("ADMIN_SECRET")) or not IS_VERCEL,
+        "storyblok": bool(os.environ.get("STORYBLOK_TOKEN")),
+    }
+
+
+def verify_admin_passcode(passcode):
+    expected = os.environ.get("ADMIN_PASSCODE")
+    if not expected:
+        return False
+    return hmac.compare_digest(str(passcode or ""), expected)
+
+
+def make_admin_cookie(hours=12):
+    secret = _admin_secret()
+    if not secret:
+        return None
+    exp = int(time.time()) + int(hours) * 3600
+    payload = str(exp)
+    sig = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return payload + "." + sig
+
+
+def admin_session_valid(cookie_header):
+    if not cookie_header:
+        return False
+    value = ""
+    for part in cookie_header.split(";"):
+        k, _, v = part.strip().partition("=")
+        if k == ADMIN_COOKIE:
+            value = v.strip()
+            break
+    if not value or "." not in value:
+        return False
+    payload, _, sig = value.rpartition(".")
+    secret = _admin_secret()
+    if not secret:
+        return False
+    expected = hmac.new(secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return False
+    try:
+        return int(payload) > time.time()
+    except ValueError:
+        return False
+
+
+def admin_write_allowed(cookie_header):
+    """Local dev is open; hosted writes require a valid admin session."""
+    if not IS_VERCEL:
+        return True
+    if storage_backend() != "github":
+        return False
+    return admin_session_valid(cookie_header)
+
+
+def _github_put_json(path, payload, message):
+    """Commit a JSON file to the GitHub repo (Contents API)."""
+    token = os.environ.get("GITHUB_TOKEN")
+    repo = os.environ.get("GITHUB_REPO")
+    branch = os.environ.get("GITHUB_BRANCH") or "main"
+    api = (os.environ.get("GITHUB_API_BASE") or "https://api.github.com").rstrip("/")
+    if not token or not repo:
+        return False, "GitHub storage is not configured (GITHUB_TOKEN / GITHUB_REPO)."
+    headers = {
+        "Authorization": "Bearer " + token,
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "janisour-gallery-admin",
+    }
+    url = "%s/repos/%s/contents/%s" % (api, repo, path)
+    sha = None
+    status, data = curl_json("GET", url + "?ref=" + branch, headers=headers, timeout=25)
+    if status == 200 and isinstance(data, dict) and data.get("sha"):
+        sha = data["sha"]
+    raw = (json.dumps(payload, ensure_ascii=False, indent=1) + "\n").encode("utf-8")
+    body = {
+        "message": message,
+        "content": base64.b64encode(raw).decode("ascii"),
+        "branch": branch,
+    }
+    if sha:
+        body["sha"] = sha
+    status, data = curl_json("PUT", url, payload=body, headers=headers, timeout=30)
+    if status in (200, 201):
+        return True, None
+    msg = ""
+    if isinstance(data, dict):
+        msg = data.get("message") or json.dumps(data)[:200]
+    return False, "GitHub commit failed (HTTP %s): %s" % (status, msg)
+
+
+def save_about(payload):
     if not isinstance(payload, dict):
         return False, "Expected a JSON object."
     current = _read_json(ABOUT_PATH, {}) or {}
@@ -277,6 +418,21 @@ def save_about(payload):
                 links.append({"label": str(l.get("label", "")).strip()[:120] or l["url"], "url": l["url"].strip()[:500]})
         current["links"] = links
     current["updated_at"] = now_iso()
+    backend = storage_backend()
+    if backend == "github":
+        ok, err = _github_put_json("data/about.json", current, "Update About content via the gallery admin")
+        if not ok:
+            return False, err
+        out = dict(current)
+        out["source"] = "local"
+        out["editable"] = True
+        out["storyblok"] = bool(os.environ.get("STORYBLOK_TOKEN"))
+        out["saved"] = "github"
+        with _LOCK:
+            _CACHE["about"] = (_mtime(ABOUT_PATH), out)
+        return True, out
+    if IS_VERCEL:
+        return False, "This deployment is read-only. Connect GitHub storage (GITHUB_TOKEN + GITHUB_REPO) or Storyblok, or edit locally and redeploy."
     _write_json(ABOUT_PATH, current)
     with _LOCK:
         _CACHE.pop("about", None)
@@ -284,8 +440,6 @@ def save_about(payload):
 
 
 def save_organization(payload):
-    if IS_VERCEL:
-        return False, "This deployment is read-only. Edit organisation locally and redeploy (or manage it in Storyblok)."
     if not isinstance(payload, dict):
         return False, "Expected a JSON object."
     base = get_catalog()
@@ -318,6 +472,19 @@ def save_organization(payload):
             df["collection"] = payload["default_filter"]["collection"]
         org["default_filter"] = df
     org["updated_at"] = now_iso()
+    backend = storage_backend()
+    if backend == "github":
+        ok, err = _github_put_json("data/organization.json", org, "Update gallery organisation via the gallery admin")
+        if not ok:
+            return False, err
+        out = dict(org)
+        out["saved"] = "github"
+        with _LOCK:
+            _CACHE["org"] = (_mtime(ORG_PATH), dict(org))
+            _CACHE.pop("catalog", None)
+        return True, out
+    if IS_VERCEL:
+        return False, "This deployment is read-only. Connect GitHub storage (GITHUB_TOKEN + GITHUB_REPO), or edit locally and redeploy."
     _write_json(ORG_PATH, org)
     with _LOCK:
         _CACHE.pop("org", None)

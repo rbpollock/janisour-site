@@ -90,6 +90,7 @@
     imgTotal: 0,
     introDone: false,
     introTimer: null,
+    adminConfig: null,
   };
 
   // ------------------------------------------------------------- DOM handles
@@ -408,15 +409,28 @@
       img.addEventListener('error', () => { img.classList.add('ld'); S.imgLoaded++; }, { once: true });
       if (item.image) img.src = item.image.thumb;
       inner.appendChild(img);
+      let video = null;
+      if (item.video && item.video.src) {
+        video = document.createElement('video');
+        video.muted = true;
+        video.loop = true;
+        video.playsInline = true;
+        video.setAttribute('playsinline', '');
+        video.setAttribute('muted', '');
+        video.preload = 'none';
+        video.dataset.src = item.video.src;
+        if (item.image) video.poster = item.image.thumb;
+        inner.appendChild(video);
+      }
       const label = document.createElement('span');
       label.className = 'cell-label';
-      label.textContent = item.name + (item.listing ? ' · ' + fmtPrice(item.listing) : '');
+      label.textContent = (video ? '▶ ' : '') + item.name + (item.listing ? ' · ' + fmtPrice(item.listing) : '');
       el.appendChild(inner);
       el.appendChild(label);
       frag.appendChild(el);
 
       const c = {
-        el, img, item, uid: item.uid, isAbout: false,
+        el, img, video, item, uid: item.uid, isAbout: false,
         x: 0, y: 0, w: 0, h: 0, tx: 0, ty: 0, tw: 0, th: 0,
         vx: 0, vy: 0, vw: 0, vh: 0, hold: 0, sleep: false, inSet: false,
       };
@@ -486,11 +500,26 @@
   }
 
   // ------------------------------------------------------------- index panel
+  // Collections count only works that pass the current base filters
+  // (platform / for-sale / search), so toggling “For sale only” updates the
+  // list counts immediately while a collection's own filter is ignored.
   function renderIndexState() {
     const f = S.filter;
     const m = S.meta || { collections: [], platforms: {} };
+    const q = f.q.trim().toLowerCase();
+    const base = S.items.filter((it) => {
+      if (f.platform !== 'all' && it.platform !== f.platform) return false;
+      if (f.sale && !it.listing) return false;
+      if (q) {
+        const hay = ((it.name || '') + ' ' + (it.collection || '') + ' ' + (it.description || '')).toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+    const counts = new Map();
+    for (const it of base) counts.set(it.collection_slug, (counts.get(it.collection_slug) || 0) + 1);
     const pc = $('#panel-count');
-    if (pc) pc.textContent = S.filtered.length + ' / ' + S.items.length + ' works';
+    if (pc) pc.textContent = S.filtered.length + ' / ' + base.length + ' works';
     $$('#platform-chips .chip').forEach((b) => b.classList.toggle('on', b.dataset.platform === f.platform));
     const saleEl = $('#sale-only');
     if (saleEl) saleEl.checked = !!f.sale;
@@ -498,9 +527,10 @@
     if (sortEl) sortEl.value = f.sort;
     const searchEl = $('#search');
     if (searchEl && document.activeElement !== searchEl) searchEl.value = f.q;
-    let html = '<button class="coll-item all ' + (f.collection === 'all' ? 'on' : '') + '" data-slug="all"><span>All works</span><span class="n">' + S.items.length + '</span></button>';
+    let html = '<button class="coll-item all ' + (f.collection === 'all' ? 'on' : '') + '" data-slug="all"><span>All works</span><span class="n">' + base.length + '</span></button>';
     for (const c of m.collections || []) {
-      html += '<button class="coll-item ' + (f.collection === c.slug ? 'on' : '') + '" data-slug="' + esc(c.slug) + '"><span>' + esc(c.name) + '</span><span class="n">' + c.count + '</span></button>';
+      const n = counts.get(c.slug) || 0;
+      html += '<button class="coll-item ' + (f.collection === c.slug ? 'on' : '') + (n === 0 ? ' zero' : '') + '" data-slug="' + esc(c.slug) + '"><span>' + esc(c.name) + '</span><span class="n">' + n + '</span></button>';
     }
     const grid = $('#coll-grid');
     if (grid) grid.innerHTML = html;
@@ -543,6 +573,7 @@
   function openAbout() {
     closePanel(); closeWalletMenu();
     S.aboutOpen = true; S.openUid = null;
+    stopAllVideos();
     detailEl.classList.remove('show');
     renderAbout();
     aboutEl.classList.add('show');
@@ -588,15 +619,25 @@
     const mediaLink = (item.media_type && item.media_type !== 'image')
       ? '<a class="d-link" target="_blank" rel="noopener" href="' + esc(gatewayUrl(item.artifact_uri)) + '">Original media · ' + esc((item.mime || '').replace('application/', '').toUpperCase()) + ' ↗</a>'
       : '';
+    const hasVideo = !!(item.video && item.video.src);
+    const mediaHtml = hasVideo
+      ? '<div class="detail-media"><video id="detail-video" controls muted loop playsinline preload="metadata" poster="' + esc(img.detail || '') + '" src="' + esc(item.video.src) + '"></video></div>'
+      : '<div class="detail-media"><img src="' + esc(img.detail || '') + '" alt="' + esc(item.name) + '"></div>';
+    const mediaLinks = (hasVideo || mediaLink)
+      ? '<div class="d-medialinks">' +
+          (hasVideo && !isMobile() ? '<button class="d-link" id="btn-sound">Sound on</button>' : '') +
+          mediaLink +
+        '</div>'
+      : '';
     detailEl.innerHTML =
       '<button class="d-close" id="d-close" aria-label="Close">×</button>' +
-      '<div class="detail-media"><img src="' + esc(img.detail || '') + '" alt="' + esc(item.name) + '"></div>' +
+      mediaHtml +
       '<div class="detail-body">' +
-        '<div class="d-kicker">' + esc(item.collection) + ' · ' + platformName + '</div>' +
+        '<div class="d-kicker">' + esc(item.collection) + ' · ' + platformName + (hasVideo ? ' · motion' : '') + '</div>' +
         '<h2 class="d-title">' + esc(item.name) + '</h2>' +
         '<div class="d-byline">' + byline + '</div>' +
         (item.description ? '<p class="d-desc">' + esc(item.description) + '</p>' : '') +
-        mediaLink +
+        mediaLinks +
         '<div class="d-stats">' +
           '<div class="stat"><span>Created</span><b>' + esc(fmtDate(item.created_at)) + '</b></div>' +
           '<div class="stat"><span>Editions</span><b>' + esc(item.supply) + '</b></div>' +
@@ -620,6 +661,15 @@
     if (q('#btn-print')) q('#btn-print').onclick = (e) => { e.stopPropagation(); openPrint(item); };
     if (q('#btn-buy')) q('#btn-buy').onclick = (e) => { e.stopPropagation(); onBuyClick(item); };
     if (q('#btn-transient')) q('#btn-transient').onclick = (e) => { e.stopPropagation(); window.open(item.listing.url, '_blank', 'noopener'); };
+    if (q('#btn-sound')) q('#btn-sound').onclick = (e) => {
+      e.stopPropagation();
+      const cell = cellByUid.get(S.openUid);
+      const v = cell && cell.video;
+      if (!v) return;
+      v.muted = !v.muted;
+      if (!v.muted && v.paused) { try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (err) { /* ignore */ } }
+      q('#btn-sound').textContent = v.muted ? 'Sound on' : 'Sound off';
+    };
     updateBuyButton(item);
   }
 
@@ -657,6 +707,38 @@
     }
   }
 
+  function stopAllVideos() {
+    for (const c of cells) {
+      if (!c.video) continue;
+      const v = c.video;
+      try { v.pause(); } catch (e) { /* ignore */ }
+      if (v.getAttribute('src')) { v.removeAttribute('src'); v.load(); }
+      v.muted = true;
+    }
+    const dv = detailEl.querySelector('#detail-video');
+    if (dv) { try { dv.pause(); } catch (e) { /* ignore */ } }
+  }
+
+  function startMediaForOpen() {
+    stopAllVideos();
+    if (!S.openUid) return;
+    if (isMobile()) {
+      const dv = detailEl.querySelector('#detail-video');
+      if (dv) {
+        dv.muted = true;
+        try { const p = dv.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ }
+      }
+      return;
+    }
+    const open = cellByUid.get(S.openUid);
+    if (open && open.video) {
+      const v = open.video;
+      if (!v.getAttribute('src')) v.src = v.dataset.src;
+      v.muted = true;
+      try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (e) { /* ignore */ }
+    }
+  }
+
   function selectWork(uid) {
     const item = S.byUid.get(uid);
     if (!item) return;
@@ -669,6 +751,7 @@
     layout();
     detailEl.classList.add('show');
     detailEl.scrollTop = 0;
+    startMediaForOpen();
     updateArrows();
     syncHash();
     if (isMobile()) { window.scrollTo(0, 0); document.body.classList.add('modal-open'); }
@@ -683,6 +766,7 @@
   function closeOpen() {
     if (!S.openUid && !S.aboutOpen) return;
     S.openUid = null; S.aboutOpen = false;
+    stopAllVideos();
     detailEl.classList.remove('show');
     aboutEl.classList.remove('show');
     root.classList.remove('has-open');
@@ -768,6 +852,22 @@
     return S.walletScript;
   }
 
+  // Show an Admin shortcut when the connected wallet is on the editor allowlist
+  // (Janis's Tezos address, plus any addresses added in data/admins.json or
+  // ADMIN_TEZ / ADMIN_EVM). Purely a UI gate — the admin API enforces its own auth.
+  function updateAdminButton() {
+    const btn = $('#btn-admin');
+    if (!btn) return;
+    const cfg = S.adminConfig || {};
+    const tezAddr = String((S.wallet && S.wallet.tez && S.wallet.tez.address) || '').trim();
+    const evmAddr = String((S.wallet && S.wallet.evm && S.wallet.evm.address) || '').trim().toLowerCase();
+    const tezList = (cfg.tezos || cfg.tez || []).map((a) => String(a).trim());
+    const evmList = (cfg.ethereum || cfg.evm || []).map((a) => String(a).trim().toLowerCase());
+    const allowed = (!!tezAddr && tezList.includes(tezAddr)) || (!!evmAddr && evmList.includes(evmAddr));
+    btn.hidden = !allowed;
+    btn.title = allowed ? 'Open the content manager' : '';
+  }
+
   function updateWalletUI() {
     const btn = $('#btn-wallet');
     if (!btn) return;
@@ -776,6 +876,7 @@
     else if (evm) { btn.textContent = 'Eth ' + shortAddr(evm.address); btn.classList.add('connected'); }
     else { btn.textContent = 'Connect'; btn.classList.remove('connected'); }
     if (walletMenu && !walletMenu.hidden) renderWalletMenu();
+    updateAdminButton();
   }
 
   function closeWalletMenu() { if (walletMenu) walletMenu.hidden = true; }
@@ -1174,6 +1275,9 @@
     S.items = Array.isArray(cat.items) ? cat.items : [];
     S.byUid = new Map(S.items.map((it) => [it.uid, it]));
     try { S.about = await fetchJSON('/api/about'); } catch (e) { S.about = null; }
+    fetchJSON('/api/admin/config')
+      .then((cfg) => { S.adminConfig = cfg; updateAdminButton(); })
+      .catch(() => { /* admin endpoints unavailable: keep Admin button hidden */ });
 
     const df = (S.meta.organization && S.meta.organization.default_filter) || {};
     S.filter = {
@@ -1215,7 +1319,7 @@
     if (deepWork && S.byUid.has(deepWork)) {
       setTimeout(() => openWork(deepWork), 60);
     }
-    window.__janis = { S, layout, cells, cellByUid, applyFilter, openWork, openAbout, closeOpen, selectWork };
+    window.__janis = { S, layout, cells, cellByUid, applyFilter, openWork, openAbout, closeOpen, selectWork, updateAdminButton, startMediaForOpen };
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
