@@ -1507,7 +1507,7 @@ def get_admin_config(cookie_header=None):
                                if session else None),
         "storyblok": source == "storyblok",
         "storyblok_space": space if source == "storyblok" else "",
-        "storyblok_editor": ("https://app.storyblok.com/#!/me/spaces/%s/stories" % space) if source == "storyblok" else "",
+        "storyblok_editor": ("https://app.storyblok.com/#/me/spaces/%s/stories" % space) if source == "storyblok" else "",
         "print_provider": os.environ.get("PRINT_PROVIDER") or "studio",
     }
 
