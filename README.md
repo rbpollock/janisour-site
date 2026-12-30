@@ -119,6 +119,7 @@ Wallet bundle gotchas:
 - **Cache busting.** `/vendor/janis-wallet.js` is served with `max-age=86400`
   and `app.js` loads it as `/vendor/janis-wallet.js?v=N` — bump `N` whenever
   the bundle is rebuilt, otherwise returning visitors keep the old bundle.
+- **Crypto shim.** `@airgap/beacon-ui` pulls in Node's `crypto` module. The build aliases it to `wallet/src/crypto-shim.js` (`--alias:crypto=./src/crypto-shim.js`) — an empty browser shim; browser paths use `globalThis.crypto`. Do **not** use `--external:crypto`: esbuild leaves a dynamic `require("crypto")` that throws `Dynamic require of "crypto" is not supported` at startup, so `window.JanisWallet` never loads and the site shows “wallet bundle missing”.
 - **Mobile / WalletConnect.** Without a Reown project id Beacon uses its
   built-in demo project id (works for testing, but logs a ToS warning and
   WalletConnect pairing may be rate-limited). Set
