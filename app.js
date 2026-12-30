@@ -804,6 +804,27 @@
     return c.backend === 'storyblok' && !!c.editing && !!c.authed;
   }
 
+  function detailLoaderHtml() {
+    return '<div class="dm-load" aria-hidden="true">' +
+      '<svg class="dm-svg" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid slice" focusable="false">' +
+        '<rect class="dm-bg" x="0" y="0" width="100" height="100"/>' +
+        '<g class="dm-px-cluster">' +
+          '<rect class="dm-px" x="21" y="19" width="17" height="17"/>' +
+          '<rect class="dm-px" x="41" y="14" width="12" height="12"/>' +
+          '<rect class="dm-px" x="56" y="22" width="18" height="15"/>' +
+          '<rect class="dm-px" x="31" y="39" width="20" height="13"/>' +
+          '<rect class="dm-px" x="54" y="40" width="10" height="10"/>' +
+          '<rect class="dm-px" x="15" y="42" width="11" height="14"/>' +
+          '<rect class="dm-px" x="70" y="43" width="9" height="13"/>' +
+          '<rect class="dm-px" x="39" y="57" width="14" height="14"/>' +
+          '<rect class="dm-px" x="57" y="60" width="11" height="9"/>' +
+          '<rect class="dm-px" x="25" y="61" width="9" height="9"/>' +
+          '<rect class="dm-px" x="48" y="75" width="12" height="8"/>' +
+        '</g>' +
+      '</svg>' +
+    '</div>';
+  }
+
   function renderDetail(item) {
     const img = item.image || {};
     const Ls = item.listing;
@@ -837,9 +858,14 @@
       ? '<a class="d-link" target="_blank" rel="noopener" href="' + esc(gatewayUrl(item.artifact_uri)) + '">Original media · ' + esc((item.mime || '').replace('application/', '').toUpperCase()) + ' ↗</a>'
       : '';
     const hasVideo = !!(item.video && item.video.src);
+    const imgW = Number(img.width) || 0;
+    const imgH = Number(img.height) || 0;
+    const mediaStyle = (imgW > 0 && imgH > 0)
+      ? ' style="aspect-ratio: ' + imgW + ' / ' + imgH + '; max-height: 62vh;"'
+      : '';
     const mediaHtml = hasVideo
-      ? '<div class="detail-media"><video id="detail-video" controls muted loop playsinline preload="metadata" poster="' + esc(img.detail || '') + '" src="' + esc(item.video.src) + '"></video></div>'
-      : '<div class="detail-media"><img src="' + esc(img.detail || '') + '" alt="' + esc(item.name) + '"></div>';
+      ? '<div class="detail-media"' + mediaStyle + '><video id="detail-video" controls muted loop playsinline preload="metadata" poster="' + esc(img.detail || '') + '" src="' + esc(item.video.src) + '"></video></div>'
+      : '<div class="detail-media loading"' + mediaStyle + '>' + detailLoaderHtml() + '<img class="dm-img" src="' + esc(img.detail || '') + '" alt="' + esc(item.name) + '"></div>';
     const mediaLinks = (hasVideo || mediaLink)
       ? '<div class="d-medialinks">' +
           (hasVideo && !isMobile() ? '<button class="d-link" id="btn-sound">Sound on</button>' : '') +
@@ -882,6 +908,20 @@
         : '');
 
     const q = (sel) => $(sel, detailEl);
+    const dmImg = q('.detail-media img');
+    if (dmImg) {
+      const media = dmImg.closest('.detail-media');
+      const reveal = () => {
+        if (!media) return;
+        media.classList.add('loaded');
+        media.classList.remove('loading');
+      };
+      if (dmImg.complete && dmImg.naturalWidth > 0) reveal();
+      else {
+        dmImg.addEventListener('load', reveal, { once: true });
+        dmImg.addEventListener('error', reveal, { once: true });
+      }
+    }
     if (q('#d-close')) q('#d-close').onclick = (e) => { e.stopPropagation(); closeOpen(); };
     if (q('#d-prev')) q('#d-prev').onclick = (e) => { e.stopPropagation(); step(-1); };
     if (q('#d-next')) q('#d-next').onclick = (e) => { e.stopPropagation(); step(1); };
