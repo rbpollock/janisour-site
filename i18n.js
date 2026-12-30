@@ -149,6 +149,7 @@
       'A step-by-step walkthrough of the admin Highlights tab: signing in, adding and editing a highlight, filling in fields, adding translations and saving it to the site.': '관리자 하이라이트 탭을 단계별로 안내합니다: 로그인, 하이라이트 추가 및 편집, 필드 입력, 번역 추가, 사이트에 저장까지.',
       'Watch with Farsi audio ↗': '페르시아어 오디오로 보기 ↗',
       'Watch original (English audio) ↗': '원본 보기 (영어 오디오) ↗',
+      'Owned': '소유 중',
       'Burned · 0 owners': '소각됨 · 소유자 0명', 'Hidden manually': '수동으로 숨김',
       'Auto-hidden works have 0 owners on-chain (burned). Manually hidden works can be restored here or on the Organisation tab.': '자동 숨김 작품은 온체인 소유자가 0명입니다(소각됨). 수동으로 숨긴 작품은 여기 또는 구성 탭에서 복원할 수 있습니다.',
       'No hidden items. Works burned on-chain (0 owners) hide automatically, and “Hide from site” on a work hides it manually.': '숨긴 항목이 없습니다. 온체인에서 소각된(소유자 0명) 작품은 자동으로 숨겨지며, 작품의 “사이트에서 숨기기”로 수동 숨김할 수 있습니다.',
@@ -295,6 +296,7 @@
       'A step-by-step walkthrough of the admin Highlights tab: signing in, adding and editing a highlight, filling in fields, adding translations and saving it to the site.': 'راهنمای گام‌به‌گام برگهٔ برجسته‌ها در بخش مدیریت: ورود، افزودن و ویرایش برجسته، پر کردن فیلدها، افزودن ترجمه‌ها و ذخیره در سایت.',
       'Watch with Farsi audio ↗': 'تماشا با صدای فارسی ↗',
       'Watch original (English audio) ↗': 'تماشای نسخهٔ اصلی (صدای انگلیسی) ↗',
+      'Owned': 'در مالکیت شما',
       'Burned · 0 owners': 'سوخته · ۰ مالک', 'Hidden manually': 'پنهان‌شده دستی',
       'Auto-hidden works have 0 owners on-chain (burned). Manually hidden works can be restored here or on the Organisation tab.': 'آثار پنهان‌شده خودکار در زنجیره ۰ مالک دارند (سوخته‌اند). آثار پنهان‌شده دستی را می‌توانید اینجا یا در برگه سازمان‌دهی بازگردانید.',
       'No hidden items. Works burned on-chain (0 owners) hide automatically, and “Hide from site” on a work hides it manually.': 'مورد پنهانی نیست. آثار سوخته‌شده در زنجیره (۰ مالک) به‌طور خودکار پنهان می‌شوند و «پنهان کردن از سایت» در صفحه اثر، آن را دستی پنهان می‌کند.',
@@ -345,6 +347,7 @@
 
   // dynamic pattern rules ---------------------------------------------------
   const RULES = [
+    [/^You are 1 of (\d+) owners$/, (m, l) => l === 'ko' ? `귀하는 ${m[1]}명의 소유자 중 1명입니다` : `شما یکی از ${m[1]} مالک این اثر هستید`],
     [/^(\d+) works$/, (m, l) => l === 'ko' ? `작품 ${m[1]}개` : `${m[1]} اثر`],
     [/^(\d+) work$/, (m, l) => l === 'ko' ? `작품 ${m[1]}개` : `${m[1]} اثر`],
     [/^(\d+) new works?$/, (m, l) => l === 'ko' ? `새 작품 ${m[1]}개` : `${m[1]} اثر تازه`],

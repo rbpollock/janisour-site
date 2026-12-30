@@ -215,6 +215,9 @@ a { color: inherit; }
 .d-kicker .d-coll:hover { opacity: 1; text-decoration-color: #f4f4f4; }
 .d-title { margin: 0; font-weight: 400; font-size: clamp(20px, 2vw, 30px); line-height: 1.08; letter-spacing: 0.005em; overflow-wrap: anywhere; }
 .d-byline { font-size: var(--fs); letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.7; }
+.d-owned { display: none; align-self: flex-start; align-items: center; gap: 6px; background: #e8ff3a; color: #111; padding: 6px 8px; font-size: 9px; line-height: 1; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+.d-owned.on { display: inline-flex; }
+.d-owned.on::before { content: "✓"; font-size: 10px; line-height: 1; font-weight: 700; }
 .d-desc {
   margin: 0; font-size: 13.5px; line-height: 1.5; opacity: 0.86; white-space: pre-line;
   border-left: 1px solid var(--line); padding-left: 12px; overflow-wrap: anywhere;
@@ -498,7 +501,16 @@ dialog::backdrop { background: rgba(17, 17, 17, 0.72); backdrop-filter: blur(2px
   .dm-bg, .dm-px { animation: none !important; }
   .dm-bg { fill: #202020; }
   .dm-px { opacity: 0.32; }
+  .buy-flash.on { animation-duration: 0.35s; }
 }
+
+/* purchase confirmation flash */
+.buy-flash {
+  position: fixed; inset: 0; z-index: 650; pointer-events: none; opacity: 0;
+  background: radial-gradient(circle at 50% 44%, rgba(255,255,255,.96) 0%, rgba(232,255,58,.86) 32%, rgba(232,255,58,.2) 52%, rgba(232,255,58,0) 74%);
+}
+.buy-flash.on { animation: buy-flash 0.9s ease-out both; }
+@keyframes buy-flash { 0% { opacity: 0; } 10% { opacity: 1; } 28% { opacity: 0.7; } 100% { opacity: 0; } }
 
 /* -------------------------------------------------------------- highlights */
 #hl-block {

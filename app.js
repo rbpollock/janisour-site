@@ -880,12 +880,13 @@
         '<div class="d-kicker"><button class="d-coll" id="d-coll" type="button" title="Show the ' + esc(item.collection) + ' collection">' + esc(item.collection) + '</button> · ' + platformName + (hasVideo ? ' · motion' : '') + '</div>' +
         '<h2 class="d-title">' + esc(item.name) + '</h2>' +
         '<div class="d-byline">' + byline + '</div>' +
+        '<div class="d-owned" id="d-owned"></div>' +
         (item.description ? '<p class="d-desc">' + esc(item.description) + '</p>' : '') +
         mediaLinks +
         '<div class="d-stats">' +
           '<div class="stat"><span>Created</span><b>' + esc(fmtDate(item.created_at)) + '</b></div>' +
           '<div class="stat"><span>Editions</span><b>' + esc(item.supply) + '</b></div>' +
-          '<div class="stat"><span>Owners</span><b>' + esc(item.owners) + '</b></div>' +
+          '<div class="stat"><span>Owners</span><b id="d-owners">' + esc(item.owners) + '</b></div>' +
           '<div class="stat"><span>Token</span><b title="' + esc(item.contract) + '">#' + esc(item.token_id) + '</b></div>' +
         '</div>' +
         '<div class="d-action">' + action + '</div>' +
@@ -988,8 +989,61 @@
     el.innerHTML = html;
   }
 
+  function flashPurchase() {
+    let el = document.getElementById('buy-flash');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'buy-flash';
+      el.className = 'buy-flash';
+      el.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(el);
+    }
+    el.classList.remove('on');
+    void el.offsetWidth;
+    el.classList.add('on');
+    setTimeout(() => el.classList.remove('on'), 950);
+  }
+
+  function ownedLabel(item) {
+    if (!item || !Array.isArray(item.holders) || !item.holders.length) return '';
+    const w = S.wallet || {};
+    const tez = String((w.tez && w.tez.address) || '').trim();
+    const evm = String((w.evm && w.evm.address) || '').trim().toLowerCase();
+    if (!tez && !evm) return '';
+    let matched = null;
+    for (const h of item.holders) {
+      const addr = String((h && h.address) || '');
+      if (!addr) continue;
+      if ((tez && addr === tez) || (evm && addr.toLowerCase() === evm)) { matched = h; break; }
+    }
+    if (!matched) return '';
+    const owners = Math.max(1, Number(item.owners) || item.holders.length || 1);
+    return owners <= 1 ? 'Owned' : 'You are 1 of ' + owners + ' owners';
+  }
+
+  function updateOwnedBadge(item) {
+    if (!item || S.openUid !== item.uid) return;
+    const el = $('#d-owned', detailEl);
+    if (!el) return;
+    const label = ownedLabel(item);
+    el.textContent = label;
+    el.classList.toggle('on', !!label);
+  }
+
+  function markOptimisticOwner(item) {
+    const st = (window.JanisWallet && typeof window.JanisWallet.getState === 'function') ? window.JanisWallet.getState() : (S.wallet || {});
+    const addr = String((st && st.tez && st.tez.address) || '').trim();
+    if (!item || !addr) return;
+    if (!Array.isArray(item.holders)) item.holders = [];
+    const existing = item.holders.find((h) => h && h.address === addr);
+    if (existing) existing.quantity = (Number(existing.quantity) || 0) + 1;
+    else item.holders.push({ address: addr, quantity: 1 });
+    item.owners = Math.max(Number(item.owners) || 0, item.holders.length);
+  }
+
   function updateBuyButton(item) {
     if (!item || S.openUid !== item.uid) return;
+    updateOwnedBadge(item);
     const btn = $('#btn-buy', detailEl);
     if (!btn) return;
     const armed = !!S.buyArmed[item.uid];
@@ -1381,11 +1435,15 @@
         amount: 1,
       });
       const link = 'https://tzkt.io/' + esc(res.hash);
+      markOptimisticOwner(item);
+      const ownersEl = $('#d-owners', detailEl);
+      if (ownersEl) ownersEl.textContent = String(item.owners);
       S.buyArmed[item.uid] = false;
       if (btn) btn.disabled = false;
       updateBuyButton(item);
       if (res.confirmed) setBuyStatus('Purchase confirmed ✓ <a href="' + link + '" target="_blank" rel="noopener">view on tzkt ↗</a>', 'ok');
       else setBuyStatus('Transaction submitted ✓ <a href="' + link + '" target="_blank" rel="noopener">track on tzkt ↗</a>', 'ok');
+      flashPurchase();
       toast('Purchase submitted · ' + shortHash(res.hash));
     } catch (err) {
       console.error(err);
