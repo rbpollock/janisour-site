@@ -38,6 +38,7 @@ CATALOG = os.path.join(DATA, "catalog.json")
 OBJKT_GQL = "https://data.objkt.com/v3/graphql"
 ARTIST_TEZ = "tz1gDzSR3djNf3fqZQ55Hp6BZUtvijoMfjU1"
 ARTIST_ETH = "0x6ef61fc825bfd93271a7e3e46e30518c8cec2237"
+BURN_ADDRESSES = {"tz1burnburnburnburnburnburnburjAYjjX"}
 TRANSIENT_USER_ID = 36249
 
 IPFS_GATEWAYS = [
@@ -272,7 +273,21 @@ def normalize_objkt(t):
             "amount_left": l.get("amount_left"),
             "url": "https://objkt.com/tokens/%s/%s" % (t["fa_contract"], t["token_id"]),
         }
-    holders = t.get("holders") or []
+    raw_holders = t.get("holders") or []
+    holders = []
+    burned_qty = 0
+    for h in raw_holders:
+        addr = h.get("holder_address")
+        try:
+            qty = int(h.get("quantity") or 0)
+        except (TypeError, ValueError):
+            qty = 0
+        if addr in BURN_ADDRESSES:
+            burned_qty += qty
+            continue
+        if qty > 0:  # objkt's holders query includes zero-balance creators
+            holders.append({"address": addr, "quantity": qty})
+    burned = (len(holders) == 0 and burned_qty > 0)
     creators = []
     for c in t.get("creators") or []:
         creators.append({
@@ -296,7 +311,8 @@ def normalize_objkt(t):
         "media_type": "image" if (t.get("mime") or "image/").startswith("image/") else (t.get("mime") or "").split("/")[0],
         "supply": int(t.get("supply") or 1),
         "owners": len(holders),
-        "holders": [{"address": h["holder_address"], "quantity": h.get("quantity")} for h in holders],
+        "holders": holders,
+        "burned": burned,
         "created_at": t.get("timestamp"),
         "creators": creators,
         "artist": artists[0] if artists else "Janis",
@@ -360,6 +376,7 @@ def normalize_transient(item):
         "supply": 1,
         "owners": 1,
         "holders": [{"address": owner, "quantity": 1}] if owner else [],
+        "burned": False,
         "created_at": item.get("created_at"),
         "creators": [{"address": ARTIST_ETH, "name": "Janis", "role": "artist"}],
         "artist": "Janis",

@@ -141,6 +141,12 @@
       'e.g. NFT NYC — Selected Artist': '예: NFT NYC — 선정 작가', 'auto': '자동', '2024 / November 2026': '2024 / 2026년 11월',
       'Quote / testimonial / selected comment': '인용 / 추천사 / 선택된 댓글', 'Attribution (optional)': '출처 (선택)',
       'Label (e.g. Instagram)': '라벨 (예: Instagram)', 'Label (e.g. View artwork)': '라벨 (예: 작품 보기)',
+      'Hidden': '숨김', 'Hidden items': '숨긴 항목', 'Reason': '사유', '(untitled)': '(제목 없음)',
+      'Burned · 0 owners': '소각됨 · 소유자 0명', 'Hidden manually': '수동으로 숨김',
+      'Auto-hidden works have 0 owners on-chain (burned). Manually hidden works can be restored here or on the Organisation tab.': '자동 숨김 작품은 온체인 소유자가 0명입니다(소각됨). 수동으로 숨긴 작품은 여기 또는 구성 탭에서 복원할 수 있습니다.',
+      'No hidden items. Works burned on-chain (0 owners) hide automatically, and “Hide from site” on a work hides it manually.': '숨긴 항목이 없습니다. 온체인에서 소각된(소유자 0명) 작품은 자동으로 숨겨지며, 작품의 “사이트에서 숨기기”로 수동 숨김할 수 있습니다.',
+      'Hidden items are not available.': '숨긴 항목을 불러올 수 없습니다.',
+      'Sign in with your admin wallet to view hidden items.': '숨긴 항목을 보려면 관리 지갑으로 로그인하세요.',
       'archival giclée': '아카이벌 지클레', 'print on demand': '주문 제작', 'matte fine art': '매트 파인아트',
       'satin': '새틴', 'classic photo': '클래식 포토', 'Subtotal': '소계',
       'Fine-art prints are produced on demand by our partner lab, shipped rolled in a sturdy tube, worldwide. Allow 5–8 business days for production plus shipping. Orientation (portrait / landscape / square) is matched to the artwork; images are printed full-bleed with a small white border.': '파인아트 프린트는 파트너 랩에서 주문 후 제작되며 튼튼한 튜브에 말아 전 세계로 배송됩니다. 제작에 5–8 영업일이 소요될 수 있으며 해외 배송 기간이 추가됩니다. 방향(세로 / 가로 / 정사각형)은 작품에 맞춰지고, 이미지는 작은 흰 여백을 둔 풀블리드로 인쇄됩니다.',
@@ -274,6 +280,12 @@
       'e.g. NFT NYC — Selected Artist': 'مثلاً NFT NYC — هنرمند برگزیده', 'auto': 'خودکار', '2024 / November 2026': '۲۰۲۴ / نوامبر ۲۰۲۶',
       'Quote / testimonial / selected comment': 'نقل‌قول / نظر / یادداشت برگزیده', 'Attribution (optional)': 'نام گوینده (اختیاری)',
       'Label (e.g. Instagram)': 'برچسب (مثلاً Instagram)', 'Label (e.g. View artwork)': 'برچسب (مثلاً مشاهده اثر)',
+      'Hidden': 'پنهان', 'Hidden items': 'موارد پنهان', 'Reason': 'دلیل', '(untitled)': '(بدون عنوان)',
+      'Burned · 0 owners': 'سوخته · ۰ مالک', 'Hidden manually': 'پنهان‌شده دستی',
+      'Auto-hidden works have 0 owners on-chain (burned). Manually hidden works can be restored here or on the Organisation tab.': 'آثار پنهان‌شده خودکار در زنجیره ۰ مالک دارند (سوخته‌اند). آثار پنهان‌شده دستی را می‌توانید اینجا یا در برگه سازمان‌دهی بازگردانید.',
+      'No hidden items. Works burned on-chain (0 owners) hide automatically, and “Hide from site” on a work hides it manually.': 'مورد پنهانی نیست. آثار سوخته‌شده در زنجیره (۰ مالک) به‌طور خودکار پنهان می‌شوند و «پنهان کردن از سایت» در صفحه اثر، آن را دستی پنهان می‌کند.',
+      'Hidden items are not available.': 'موارد پنهان در دسترس نیست.',
+      'Sign in with your admin wallet to view hidden items.': 'برای دیدن موارد پنهان با کیف‌پول مدیر وارد شوید.',
       'archival giclée': 'ژیکله آرشیوی', 'print on demand': 'چاپ بر اساس سفارش', 'matte fine art': 'هنری مات',
       'satin': 'ساتن', 'classic photo': 'عکس کلاسیک', 'Subtotal': 'جمع جزئی',
       'Fine-art prints are produced on demand by our partner lab, shipped rolled in a sturdy tube, worldwide. Allow 5–8 business days for production plus shipping. Orientation (portrait / landscape / square) is matched to the artwork; images are printed full-bleed with a small white border.': 'چاپ‌های هنری بر اساس سفارش در آزمایشگاه شریک ما تولید و به‌صورت لوله‌شده در بسته‌ای محکم به سراسر جهان ارسال می‌شوند. زمان تولید ۵ تا ۸ روز کاری به‌علاوه زمان ارسال است. جهت (عمودی / افقی / مربع) با اثر هماهنگ می‌شود؛ تصاویر با حاشیه کوچک سفید به‌صورت تمام‌قد چاپ می‌شوند.',
@@ -350,6 +362,10 @@
     [/^Shipping · (.+)$/, (m, l) => l === 'ko' ? `배송 · ${m[1]}` : `ارسال · ${m[1]}`],
     [/^(.+) \(\+\$(\d+)\)$/, (m, l) => translateString(m[1], l) + (l === 'ko' ? ` (+$${m[2]})` : ` (+$${m[2]})`)],
     [/^Catalogue built (.+) · print provider: (.+) · Storyblok: (.+)\.$/, (m, l) => l === 'ko' ? `카탈로그 생성 ${m[1]} · 프린트 제공자: ${m[2]} · Storyblok: ${m[3]}.` : `ساخت کاتالوگ ${m[1]} · ارائه‌دهنده چاپ: ${m[2]} · Storyblok: ${m[3]}.`],
+    [/^(\d+) hidden · (\d+) burned \(0 owners\)(?: · (\d+) manually hidden)?(?: · (\d+) also on manual hide list)?(?: · (\d+) hidden collections)?$/, (m, l) => {
+      if (l === 'ko') return `${m[1]}개 숨김 · 소각(소유자 0명) ${m[2]}개` + (m[3] ? ` · 수동 숨김 ${m[3]}개` : '') + (m[4] ? ` · 수동 숨김 목록에도 ${m[4]}개` : '') + (m[5] ? ` · 숨긴 컬렉션 ${m[5]}개` : '');
+      return `${m[1]} پنهان · ${m[2]} سوخته (۰ مالک)` + (m[3] ? ` · ${m[3]} پنهان‌شده دستی` : '') + (m[4] ? ` · ${m[4]} در فهرست پنهان دستی هم هست` : '') + (m[5] ? ` · ${m[5]} مجموعه پنهان` : '');
+    }],
   ];
 
   function translateString(str, lang) {

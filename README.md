@@ -438,3 +438,9 @@ data/print_orders.json           created at runtime (local studio requests)
 - Farsi switches the document to `dir="rtl"`; Korean/Persian get appropriate font stacks in `style.css`.
 - Compact `EN / 한 / فا` buttons in the wall header, `/highlights` header and admin header cycle languages (saved per browser). Dynamic text is translated by a MutationObserver + count patterns; editorial content (artwork titles, highlight copy, About) is shown as written.
 - `fmtDate()` in `app.js` and the print dialog’s country/paper labels use locale-aware formatting.
+
+## Burned works (0 owners) & hidden items
+
+- Objkt's holders query returns the Tezos burn address (`tz1burnburnburnburnburnburnburjAYjjX`) and zero-balance creator rows. `scripts/catalog.py` excludes both, sets `owners` to the real holder count and marks an item `burned: true` when no holder remains. `gallery_core._normalize_catalog_item` applies the same rule at read time for older catalogue files.
+- Burned works are hidden automatically from the wall, collections, search, share metadata (`find_item`) and print orders. If a burned token is later transferred to a real owner, the next catalogue refresh makes it visible again.
+- `GET /api/hidden` (admin session) returns hidden works with reason (`burned` / manual), thumbnail, collection, uid and counts. `/admin` → Catalogue shows a **Hidden** KPI and a Hidden items section listing burned works plus manually hidden ones (manual rows can be restored there or on the Organisation tab).

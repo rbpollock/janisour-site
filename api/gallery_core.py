@@ -140,8 +140,69 @@ def curl_json(method, url, payload=None, headers=None, timeout=60, follow=False)
 
 
 # ---------------------------------------------------------------- catalogue
+TEZOS_BURN_ADDRESSES = {"tz1burnburnburnburnburnburnburjAYjjX"}
+
+
+def _normalize_catalog_item(it):
+    """Objkt's holders list includes the Tezos burn address and zero-balance
+    creator rows. Exclude both so owners matches objkt (0 owners = burned)."""
+    if not isinstance(it, dict):
+        return it
+    hs = it.get("holders")
+    if not isinstance(hs, list) or not hs:
+        return it
+    burn_qty = 0
+    real = []
+    for h in hs:
+        if not isinstance(h, dict):
+            continue
+        try:
+            qty = int(h.get("quantity") or 0)
+        except (TypeError, ValueError):
+            qty = 0
+        if h.get("address") in TEZOS_BURN_ADDRESSES:
+            burn_qty += qty
+        elif qty > 0:
+            real.append({"address": h.get("address"), "quantity": qty})
+    if len(real) == len(hs) and not burn_qty and it.get("owners") == len(real):
+        return it
+    it = dict(it)
+    it["holders"] = real
+    it["owners"] = len(real)
+    if len(real) == 0 and burn_qty > 0:
+        it["burned"] = True
+    return it
+
+
+def _is_burned_work(it):
+    if not isinstance(it, dict):
+        return False
+    if it.get("burned"):
+        return True
+    hs = it.get("holders")
+    if not isinstance(hs, list) or not hs:
+        return False
+    has_burn = False
+    for h in hs:
+        if not isinstance(h, dict):
+            continue
+        try:
+            qty = int(h.get("quantity") or 0)
+        except (TypeError, ValueError):
+            qty = 0
+        if h.get("address") in TEZOS_BURN_ADDRESSES and qty > 0:
+            has_burn = True
+        elif h.get("address") not in TEZOS_BURN_ADDRESSES and qty > 0:
+            return False
+    return has_burn
+
+
 def _load_catalog_base():
-    return _read_json(CATALOG_PATH, {"meta": {}, "items": []})
+    data = _read_json(CATALOG_PATH, {"meta": {}, "items": []})
+    items = data.get("items")
+    if isinstance(items, list):
+        data["items"] = [_normalize_catalog_item(it) for it in items]
+    return data
 
 
 def content_source():
@@ -419,7 +480,7 @@ def get_catalog():
     items = []
     for it in base.get("items", []):
         slug = it.get("collection_slug")
-        if slug in hidden or it.get("uid") in hidden_works:
+        if slug in hidden or it.get("uid") in hidden_works or _is_burned_work(it):
             continue
         if slug in renames and renames[slug]:
             it = dict(it)
@@ -453,6 +514,18 @@ def get_catalog():
     totals["objkt"] = sum(1 for i in items if i.get("platform") == "objkt")
     totals["transient"] = sum(1 for i in items if i.get("platform") == "transient")
     meta["totals"] = totals
+    platforms = {}
+    for p_name, p_meta in (meta.get("platforms") or {}).items():
+        pm = dict(p_meta) if isinstance(p_meta, dict) else {}
+        pm["count"] = 0
+        pm["for_sale"] = 0
+        platforms[p_name] = pm
+    for it in items:
+        p_name = it.get("platform") or "objkt"
+        pm = platforms.setdefault(p_name, {"count": 0, "for_sale": 0})
+        pm["count"] = pm.get("count", 0) + 1
+        pm["for_sale"] = pm.get("for_sale", 0) + (1 if it.get("listing") else 0)
+    meta["platforms"] = platforms
     meta["organization"] = {
         "collection_order": order,
         "collection_renames": renames,
@@ -473,8 +546,64 @@ def find_item(uid):
         return None
     for it in _cached_json(CATALOG_PATH, "catalog_base", _load_catalog_base).get("items", []):
         if it.get("uid") == uid:
-            return it
+            return None if _is_burned_work(it) else it
     return None
+
+
+def get_hidden_items(cookie_header=None):
+    """Admin-only: works hidden from the site — burned/0-owner works (auto) and
+    manually hidden works — with enough metadata to track them."""
+    if content_source() == "storyblok" and _management_token():
+        if not _is_admin_cookie(cookie_header):
+            return {"ok": False, "auth_required": True, "items": [], "counts": {},
+                    "error": "Sign in with your admin wallet to view hidden items."}
+    org = get_organization() or {}
+    hidden = set(org.get("hidden_works") or [])
+    hidden_cols = set(org.get("hidden_collections") or [])
+    renames = org.get("collection_renames") or {}
+    base = _cached_json(CATALOG_PATH, "catalog_base", _load_catalog_base)
+    manual_only = []
+    burned_list = []
+    for it in base.get("items", []):
+        uid = it.get("uid")
+        manual = uid in hidden
+        burned = _is_burned_work(it)
+        if not manual and not burned:
+            continue
+        slug = it.get("collection_slug")
+        img = it.get("image") if isinstance(it.get("image"), dict) else {}
+        rec = {
+            "uid": uid,
+            "name": it.get("name") or "",
+            "collection": renames.get(slug) or it.get("collection") or "",
+            "collection_slug": slug,
+            "platform": it.get("platform") or "objkt",
+            "url": it.get("url") or "",
+            "token_id": it.get("token_id"),
+            "supply": it.get("supply"),
+            "owners": it.get("owners", 0),
+            "created_at": it.get("created_at") or "",
+            "thumb": img.get("thumb") or img.get("detail") or "",
+            "burned": burned,
+            "manual": manual,
+            "reason": "burned" if burned else "manual",
+        }
+        if manual and not burned:
+            manual_only.append(rec)
+        else:
+            burned_list.append(rec)
+    manual_only.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+    burned_list.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+    items = manual_only + burned_list
+    counts = {
+        "total": len(items),
+        "burned": sum(1 for r in items if r["burned"]),
+        "manual": sum(1 for r in items if r["manual"] and not r["burned"]),
+        "manual_overlap": sum(1 for r in items if r["manual"] and r["burned"]),
+        "hidden_collections": len(hidden_cols),
+    }
+    return {"ok": True, "items": items, "counts": counts,
+            "generated_at": (base.get("meta") or {}).get("generated_at")}
 
 
 # -------------------------------------------------------------------- about

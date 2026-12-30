@@ -558,15 +558,64 @@
   }
 
   // -------------------------------------------------------------- catalogue
+  function renderHiddenItems(hidden) {
+    const el = $('#cat-hidden');
+    if (!el) return;
+    if (!hidden || hidden.ok === false) {
+      el.innerHTML = '<p class="adm-note" style="margin:0">' + esc((hidden && hidden.error) || 'Hidden items are not available.') + '</p>';
+      return;
+    }
+    const items = hidden.items || [];
+    const c = hidden.counts || {};
+    if (!items.length) {
+      el.innerHTML = '<p class="adm-note" style="margin:0">No hidden items. Works burned on-chain (0 owners) hide automatically, and “Hide from site” on a work hides it manually.</p>';
+      return;
+    }
+    el.innerHTML =
+      '<p class="adm-note" style="margin:0 0 8px">' + esc(String(c.total || items.length) + ' hidden · ' + String(c.burned || 0) + ' burned (0 owners)' + (c.manual ? ' · ' + c.manual + ' manually hidden' : '') + (c.manual_overlap ? ' · ' + c.manual_overlap + ' also on manual hide list' : '') + (c.hidden_collections ? ' · ' + c.hidden_collections + ' hidden collections' : '')) + '</p>' +
+      '<div style="max-height:460px;overflow:auto;border:1px solid rgba(17,17,17,.1)">' +
+      '<table class="adm-table"><thead><tr><th></th><th>Title</th><th>Collection</th><th>Reason</th><th>Owners</th></tr></thead><tbody>' +
+      items.map((it) =>
+        '<tr>' +
+          '<td style="width:42px">' + (it.thumb ? '<img src="' + esc(it.thumb) + '" alt="" loading="lazy" style="width:34px;height:34px;object-fit:cover;display:block">' : '') + '</td>' +
+          '<td><b>' + esc(it.name || '(untitled)') + '</b><div class="adm-slug" style="padding:0">' + esc(it.uid) + (it.platform ? ' · ' + esc(it.platform) : '') + '</div></td>' +
+          '<td>' + esc(it.collection || '—') + '</td>' +
+          '<td>' + (it.burned ? '<span class="adm-hid-tag burned">Burned · 0 owners</span>' : '<span class="adm-hid-tag">Hidden manually</span>') +
+            (it.manual && !it.burned ? '<button type="button" class="adm-btn alt" data-hidden-show="' + esc(it.uid) + '">Show again</button>' : '') + '</td>' +
+          '<td>' + esc(it.owners == null ? '—' : it.owners) + '</td>' +
+        '</tr>').join('') +
+      '</tbody></table></div>';
+    el.querySelectorAll('button[data-hidden-show]').forEach((b) => b.addEventListener('click', async () => {
+      b.disabled = true;
+      try {
+        await postJSON('/api/organization', { action: 'unhide_work', uid: b.dataset.hiddenShow });
+        await loadCatalogue();
+        if (orgState) {
+          orgState.hiddenWorks = (orgState.hiddenWorks || []).filter((u) => u !== b.dataset.hiddenShow);
+          renderHiddenWorks();
+        }
+      } catch (err) {
+        b.disabled = false;
+        setStatus($('#refresh-status'), String((err && err.message) || err), 'err');
+      }
+    }));
+  }
+
   async function loadCatalogue() {
     try {
-      const [cat, health] = await Promise.all([api('/api/catalog'), api('/api/health')]);
+      const [cat, health, hidden] = await Promise.all([
+        api('/api/catalog'),
+        api('/api/health'),
+        api('/api/hidden').catch((e) => ({ ok: false, error: String((e && e.message) || e), items: [], counts: {} })),
+      ]);
       const meta = cat.meta || {};
       const t = meta.totals || {};
+      const hc = (hidden && hidden.counts) || {};
       $('#cat-kpis').innerHTML =
         '<div class="adm-kpi"><span>Works</span><b>' + esc(t.works) + '</b></div>' +
         '<div class="adm-kpi"><span>For sale</span><b>' + esc(t.for_sale) + '</b></div>' +
         '<div class="adm-kpi"><span>Collections</span><b>' + esc(t.collections) + '</b></div>' +
+        '<div class="adm-kpi"><span>Hidden</span><b>' + esc(hc.total == null ? '—' : hc.total) + '</b></div>' +
         '<div class="adm-kpi"><span>Missing images</span><b>' + esc(t.images_missing) + '</b></div>';
       const pl = meta.platforms || {};
       $('#cat-sources').innerHTML =
@@ -575,6 +624,7 @@
         '<tr><td>transient.xyz (Ethereum)</td><td>' + esc((pl.transient || {}).count || 0) + '</td><td>' + esc((pl.transient || {}).for_sale || 0) + '</td><td style="font-size:11px;opacity:.6">api.transient.xyz/v1/catalog</td></tr>' +
         '</tbody></table>' +
         '<p class="adm-note">Catalogue built ' + esc(meta.generated_at || '—') + ' · print provider: ' + esc(health.print_provider || 'studio') + ' · Storyblok: ' + (health.storyblok ? 'connected' : 'not configured') + '.</p>';
+      renderHiddenItems(hidden);
     } catch (err) {
       $('#cat-sources').innerHTML = '<p class="adm-status err">' + esc(String(err.message || err)) + '</p>';
     }

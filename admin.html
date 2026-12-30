@@ -23,6 +23,11 @@
     .adm-user button:hover { opacity: 1; }
     .adm-link { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; text-decoration: underline; text-underline-offset: 3px; opacity: 0.85; }
     .adm-wrap { max-width: 920px; margin: 0 auto; padding: 24px 18px 64px; }
+    .adm-hid-tag { display: inline-block; font-size: 9px; letter-spacing: 0.1em; text-transform: uppercase; padding: 3px 6px; border: 1px solid rgba(17,17,17,.25); white-space: nowrap; }
+    .adm-hid-tag.burned { background: #e8ff3a; border-color: #111; font-weight: 700; }
+    #cat-hidden table td { vertical-align: middle; font-size: 11px; }
+    #cat-hidden table th { font-size: 9px; }
+    #cat-hidden .adm-btn { padding: 4px 8px; font-size: 9px; margin-left: 6px; }
     .adm-source { font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.55; margin-bottom: 12px; }
     .adm-source b { font-weight: 400; color: #111; opacity: 1; }
     h2.adm-h { margin: 0 0 14px; font-weight: 400; font-size: 22px; letter-spacing: -0.01em; }
@@ -272,6 +277,11 @@
       <div class="adm-card">
         <h3>Sources</h3>
         <div id="cat-sources"></div>
+      </div>
+      <div class="adm-card">
+        <h3>Hidden items</h3>
+        <p class="adm-note" style="margin:0 0 10px">Auto-hidden works have 0 owners on-chain (burned). Manually hidden works can be restored here or on the Organisation tab.</p>
+        <div id="cat-hidden"><p class="adm-note" style="margin:0">Loading…</p></div>
       </div>
     </section>
   </main>
