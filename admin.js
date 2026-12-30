@@ -575,16 +575,35 @@
       '<p class="adm-note" style="margin:0 0 8px">' + esc(String(c.total || items.length) + ' hidden · ' + String(c.burned || 0) + ' burned (0 owners)' + (c.manual ? ' · ' + c.manual + ' manually hidden' : '') + (c.manual_overlap ? ' · ' + c.manual_overlap + ' also on manual hide list' : '') + (c.hidden_collections ? ' · ' + c.hidden_collections + ' hidden collections' : '')) + '</p>' +
       '<div style="max-height:460px;overflow:auto;border:1px solid rgba(17,17,17,.1)">' +
       '<table class="adm-table"><thead><tr><th></th><th>Title</th><th>Collection</th><th>Reason</th><th>Owners</th></tr></thead><tbody>' +
-      items.map((it) =>
-        '<tr>' +
+      items.map((it) => {
+        const rowAttrs = it.url
+          ? ' data-hid-url="' + esc(it.url) + '" tabindex="0" role="link" title="Open on ' + esc(it.platform === 'transient' ? 'transient.xyz' : 'objkt.com') + '"'
+          : '';
+        return '<tr' + rowAttrs + '>' +
           '<td style="width:42px">' + (it.thumb ? '<img src="' + esc(it.thumb) + '" alt="" loading="lazy" style="width:34px;height:34px;object-fit:cover;display:block">' : '') + '</td>' +
-          '<td><b>' + esc(it.name || '(untitled)') + '</b><div class="adm-slug" style="padding:0">' + esc(it.uid) + (it.platform ? ' · ' + esc(it.platform) : '') + '</div></td>' +
+          '<td><b>' + esc(it.name || '(untitled)') + (it.url ? ' <span aria-hidden="true" style="opacity:.45;font-weight:400">↗</span>' : '') + '</b><div class="adm-slug" style="padding:0">' + esc(it.uid) + (it.platform ? ' · ' + esc(it.platform) : '') + '</div></td>' +
           '<td>' + esc(it.collection || '—') + '</td>' +
           '<td>' + (it.burned ? '<span class="adm-hid-tag burned">Burned · 0 owners</span>' : '<span class="adm-hid-tag">Hidden manually</span>') +
             (it.manual && !it.burned ? '<button type="button" class="adm-btn alt" data-hidden-show="' + esc(it.uid) + '">Show again</button>' : '') + '</td>' +
           '<td>' + esc(it.owners == null ? '—' : it.owners) + '</td>' +
-        '</tr>').join('') +
+        '</tr>';
+      }).join('') +
       '</tbody></table></div>';
+    const openRow = (row) => {
+      if (row && row.dataset.hidUrl) window.open(row.dataset.hidUrl, '_blank', 'noopener');
+    };
+    el.querySelectorAll('tr[data-hid-url]').forEach((row) => {
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('button, a')) return;
+        openRow(row);
+      });
+      row.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openRow(row);
+        }
+      });
+    });
     el.querySelectorAll('button[data-hidden-show]').forEach((b) => b.addEventListener('click', async () => {
       b.disabled = true;
       try {
