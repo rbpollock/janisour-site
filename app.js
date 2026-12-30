@@ -95,6 +95,7 @@
     wallet: { tez: null, evm: null },
     walletScript: null,
     buyArmed: {},
+    buyPending: {},
     print: { options: null, quote: null },
     nonce: Math.floor(Math.random() * 1e9),
     imgLoaded: 0,
@@ -1046,6 +1047,20 @@
     updateOwnedBadge(item);
     const btn = $('#btn-buy', detailEl);
     if (!btn) return;
+    if (S.buyPending && S.buyPending[item.uid]) {
+      btn.disabled = true;
+      btn.classList.remove('armed');
+      btn.classList.add('busy');
+      btn.setAttribute('aria-busy', 'true');
+      if (!btn.querySelector('.buy-progress')) {
+        btn.innerHTML = '<span class="buy-spin" aria-hidden="true"></span><span>Confirming…</span><span class="buy-progress" aria-hidden="true"></span>';
+      }
+      return;
+    }
+    if (btn.classList.contains('busy')) {
+      btn.classList.remove('busy');
+      btn.removeAttribute('aria-busy');
+    }
     const armed = !!S.buyArmed[item.uid];
     if (!S.wallet.tez) {
       btn.textContent = armed ? 'Connecting wallet…' : 'Connect Tezos wallet & buy';
@@ -1233,7 +1248,7 @@
     if (S.walletScript) return S.walletScript;
     S.walletScript = new Promise((resolve, reject) => {
       const s = document.createElement('script');
-      s.src = '/vendor/janis-wallet.js?v=6';
+      s.src = '/vendor/janis-wallet.js?v=7';
       s.async = true;
       s.onload = () => {
         if (!window.JanisWallet) { reject(new Error('Wallet bundle missing')); return; }
@@ -1433,7 +1448,13 @@
         askId: Ls.ask_id,
         priceMutez: Ls.price_mutez,
         amount: 1,
+        onApproved: () => {
+          S.buyPending[item.uid] = true;
+          setBuyStatus('');
+          updateBuyButton(item);
+        },
       });
+      S.buyPending[item.uid] = false;
       const link = 'https://tzkt.io/' + esc(res.hash);
       markOptimisticOwner(item);
       const ownersEl = $('#d-owners', detailEl);
@@ -1451,6 +1472,7 @@
       if (err && err.data && err.data.message) msg = err.data.message;
       setBuyStatus('Purchase failed: ' + esc(String(msg).slice(0, 240)), 'err');
       S.buyArmed[item.uid] = false;
+      S.buyPending[item.uid] = false;
       const b = $('#btn-buy', detailEl);
       if (b) b.disabled = false;
       updateBuyButton(item);

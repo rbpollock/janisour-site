@@ -156,6 +156,9 @@ async function buyObjkt(p) {
       .send({ amount: total, mutez: true });
   }
   const hash = op.opHash || op.hash;
+  if (typeof p.onApproved === "function") {
+    try { p.onApproved({ hash, opHash: hash }); } catch (e) { /* ignore */ }
+  }
   let confirmed = false;
   try {
     await op.confirmation(1, 120);
