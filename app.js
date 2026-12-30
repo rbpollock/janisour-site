@@ -99,6 +99,11 @@
     liveHolders: {},
     optimisticOwners: {},
     liveReq: {},
+    ownedKeys: new Set(),
+    ownedReady: false,
+    ownedSig: '',
+    ownedAt: 0,
+    ownedReq: 0,
     print: { options: null, quote: null },
     nonce: Math.floor(Math.random() * 1e9),
     imgLoaded: 0,
@@ -607,6 +612,7 @@
       if (f.platform !== 'all' && it.platform !== f.platform) return false;
       if (f.collection !== 'all' && it.collection_slug !== f.collection) return false;
       if (f.sale && !it.listing) return false;
+      if (f.notOwned && isOwnedByViewer(it)) return false;
       if (q) {
         const hay = ((it.name || '') + ' ' + (it.collection || '') + ' ' + (it.description || '')).toLowerCase();
         if (!hay.includes(q)) return false;
@@ -614,7 +620,7 @@
       return true;
     });
     S.filtered = sortList(list, f.sort);
-    const sig = [f.platform, f.collection, f.sale ? 1 : 0, q, f.sort, S.nonce].join('|');
+    const sig = [f.platform, f.collection, f.sale ? 1 : 0, f.notOwned ? 1 : 0, q, f.sort, S.nonce].join('|');
     S.wallSig = sig;
     S.wallOrder = shuffle(S.filtered, mulberry32(hashStr(sig))).map((it) => it.uid);
     updateBarMeta();
@@ -634,6 +640,7 @@
     }
     if (f.platform !== 'all') bits.push(f.platform === 'objkt' ? 'objkt.com' : 'transient.xyz');
     if (f.sale) bits.push('for sale');
+    if (f.notOwned) bits.push('not owned');
     if (f.q) bits.push('“' + f.q + '”');
     barMeta.textContent = bits.join(' · ');
   }
@@ -651,6 +658,7 @@
     const matchBase = (it) => {
       if (f.platform !== 'all' && it.platform !== f.platform) return false;
       if (f.sale && !it.listing) return false;
+      if (f.notOwned && isOwnedByViewer(it)) return false;
       if (q) {
         const hay = ((it.name || '') + ' ' + (it.collection || '') + ' ' + (it.description || '')).toLowerCase();
         if (!hay.includes(q)) return false;
@@ -665,6 +673,8 @@
     $$('#platform-chips .chip').forEach((b) => b.classList.toggle('on', b.dataset.platform === f.platform));
     const saleEl = $('#sale-only');
     if (saleEl) saleEl.checked = !!f.sale;
+    const notOwnedEl = $('#not-owned');
+    if (notOwnedEl) notOwnedEl.checked = !!f.notOwned;
     const sortEl = $('#sort');
     if (sortEl) sortEl.value = f.sort;
     const searchEl = $('#search');
@@ -672,7 +682,7 @@
 
     // Thumbnails for the current filter set (respects collection too)
     const results = sortList(f.collection === 'all' ? base : base.filter((it) => it.collection_slug === f.collection), f.sort);
-    const idxSig = [f.platform, f.collection, f.sale ? 1 : 0, q, f.sort].join('|');
+    const idxSig = [f.platform, f.collection, f.sale ? 1 : 0, f.notOwned ? 1 : 0, q, f.sort].join('|');
     if (S.idxSig !== idxSig) { S.idxSig = idxSig; S.idxLimit = IDX_PAGE; }
     const limit = Math.min(results.length, S.idxLimit || IDX_PAGE);
     const resEl = $('#idx-results');
@@ -709,7 +719,7 @@
       }
     }
 
-    const filtered = q || f.platform !== 'all' || f.sale;
+    const filtered = q || f.platform !== 'all' || f.sale || f.notOwned;
     const hint = $('#coll-hint');
     if (hint) hint.textContent = filtered ? 'applicable / total' : '';
     const fmtN = (n, total) => (filtered && total != null && n !== total)
@@ -890,6 +900,138 @@
         applyLiveHolders(item, holders);
       })
       .catch(() => { if (timer) clearTimeout(timer); });
+  }
+
+  function hasWalletConnected() {
+    const w = S.wallet || {};
+    return !!(String((w.tez && w.tez.address) || '').trim() || String((w.evm && w.evm.address) || '').trim());
+  }
+
+  function ownedKeyFor(it) {
+    if (!it) return '';
+    if (it.platform === 'objkt' && it.contract && it.token_id != null) {
+      return 'tez:' + it.contract + ':' + String(it.token_id);
+    }
+    if (it.platform === 'transient') return 'evm:' + it.uid;
+    return '';
+  }
+
+  function isOwnedByViewer(it) {
+    if (!it || !hasWalletConnected()) return false;
+    const key = ownedKeyFor(it);
+    if (S.ownedReady && S.ownedKeys) return !!key && S.ownedKeys.has(key);
+    // While live ownership is loading, fall back to the catalogue snapshot.
+    const w = S.wallet || {};
+    const tez = String((w.tez && w.tez.address) || '').trim();
+    const evm = String((w.evm && w.evm.address) || '').trim().toLowerCase();
+    const hs = Array.isArray(it.holders) ? it.holders : [];
+    return hs.some((h) => {
+      const a = String((h && h.address) || '');
+      return (!!tez && a === tez) || (!!evm && a.toLowerCase() === evm);
+    });
+  }
+
+  function fetchOwnedHoldings(opts) {
+    const w = S.wallet || {};
+    const tez = String((w.tez && w.tez.address) || '').trim();
+    const evm = String((w.evm && w.evm.address) || '').trim().toLowerCase();
+    if (!tez && !evm) return;
+    const sig = tez + '|' + evm;
+    if (S.ownedSig !== sig) {
+      S.ownedSig = sig;
+      S.ownedKeys = new Set();
+      S.ownedReady = false;
+      S.ownedAt = 0;
+    }
+    if (!(opts && opts.force) && S.ownedReady && (Date.now() - S.ownedAt) < 15000) return;
+    const reqId = ++S.ownedReq;
+    const set = new Set();
+    const finish = () => {
+      if (S.ownedReq !== reqId || S.ownedSig !== sig) return;
+      if (evm) {
+        for (const it of S.items) {
+          if (it.platform !== 'transient') continue;
+          if ((it.holders || []).some((h) => String((h && h.address) || '').toLowerCase() === evm)) {
+            set.add('evm:' + it.uid);
+          }
+        }
+      }
+      S.ownedKeys = set;
+      S.ownedReady = true;
+      S.ownedAt = Date.now();
+      if (S.filter && S.filter.notOwned) applyFilter();
+    };
+    const contracts = Array.from(new Set(
+      S.items.filter((it) => it.platform === 'objkt' && it.contract && it.token_id != null).map((it) => it.contract)
+    ));
+    if (tez && contracts.length) {
+      const url = 'https://api.tzkt.io/v1/tokens/balances?account=' + encodeURIComponent(tez) +
+        '&balance.gt=0&token.contract.in=' + contracts.map(encodeURIComponent).join(',') +
+        '&select=token.contract.address,token.tokenId,balance';
+      fetch(url, { headers: { Accept: 'application/json' } })
+        .then((r) => { if (!r || !r.ok) throw new Error('tzkt'); return r.json(); })
+        .then((rows) => {
+          if (!Array.isArray(rows)) return;
+          for (const row of rows) {
+            if (!row) continue;
+            const addr = row['token.contract.address'] || (row.token && row.token.contract && row.token.contract.address) || '';
+            const tid = row['token.tokenId'] != null ? row['token.tokenId'] : (row.token && row.token.tokenId);
+            const bal = Number(row.balance != null ? row.balance : row.quantity);
+            if (addr && tid != null && bal > 0) set.add('tez:' + addr + ':' + String(tid));
+          }
+        })
+        .catch(() => {
+          // TzKT unreachable: fall back to holders from the catalogue snapshot.
+          for (const it of S.items) {
+            if (it.platform !== 'objkt' || !it.holders) continue;
+            if (it.holders.some((h) => h && h.address === tez)) {
+              const k = ownedKeyFor(it);
+              if (k) set.add(k);
+            }
+          }
+        })
+        .then(finish);
+    } else {
+      if (tez) {
+        for (const it of S.items) {
+          if (it.platform !== 'objkt' || !it.holders) continue;
+          if (it.holders.some((h) => h && h.address === tez)) {
+            const k = ownedKeyFor(it);
+            if (k) set.add(k);
+          }
+        }
+      }
+      finish();
+    }
+  }
+
+  function onWalletOwnershipChanged() {
+    const w = S.wallet || {};
+    const tez = String((w.tez && w.tez.address) || '').trim();
+    const evm = String((w.evm && w.evm.address) || '').trim().toLowerCase();
+    const sig = tez + '|' + evm;
+    if (!sig) {
+      if (S.ownedSig) {
+        S.ownedSig = '';
+        S.ownedKeys = new Set();
+        S.ownedReady = false;
+        S.ownedAt = 0;
+        if (S.filter && S.filter.notOwned) {
+          S.filter.notOwned = false;
+          const cb = $('#not-owned');
+          if (cb) cb.checked = false;
+          applyFilter();
+        }
+      }
+      return;
+    }
+    if (S.ownedSig !== sig) {
+      S.ownedSig = sig;
+      S.ownedKeys = new Set();
+      S.ownedReady = false;
+      S.ownedAt = 0;
+    }
+    if (S.filter && S.filter.notOwned) fetchOwnedHoldings({ force: true });
   }
 
   function renderDetail(item) {
@@ -1307,6 +1449,7 @@
       if (v && v !== 'all' && v !== 'newest') p.set(k, v); else p.delete(k);
     }
     if (S.filter.sale) p.set('sale', '1'); else p.delete('sale');
+    if (S.filter.notOwned) p.set('notowned', '1'); else p.delete('notowned');
     const qs = p.toString();
     try { history.replaceState(null, '', location.pathname + (qs ? '?' + qs : '')); } catch (e) { /* ignore */ }
   }
@@ -1410,6 +1553,7 @@
     else { btn.textContent = 'Connect'; btn.classList.remove('connected'); }
     if (walletMenu && !walletMenu.hidden) renderWalletMenu();
     updateAdminButton();
+    onWalletOwnershipChanged();
   }
 
   function closeWalletMenu() { if (walletMenu) walletMenu.hidden = true; }
@@ -1533,8 +1677,13 @@
       updateBuyButton(item);
       if (res.confirmed) setBuyStatus('Purchase confirmed ✓ <a href="' + link + '" target="_blank" rel="noopener">view on tzkt ↗</a>', 'ok');
       else setBuyStatus('Transaction submitted ✓ <a href="' + link + '" target="_blank" rel="noopener">track on tzkt ↗</a>', 'ok');
+      const boughtKey = ownedKeyFor(item);
+      if (boughtKey && S.ownedKeys && S.ownedKeys.add) S.ownedKeys.add(boughtKey);
       flashPurchase();
-      setTimeout(() => { if (S.byUid.get(item.uid)) fetchLiveHolders(item, { force: true }); }, 2500);
+      setTimeout(() => {
+        if (S.byUid.get(item.uid)) fetchLiveHolders(item, { force: true });
+        if (S.filter && S.filter.notOwned) fetchOwnedHoldings({ force: true });
+      }, 2500);
       toast('Purchase submitted · ' + shortHash(res.hash));
     } catch (err) {
       console.error(err);
@@ -2061,7 +2210,7 @@
     });
 
     $('#btn-brand').addEventListener('click', () => {
-      S.filter = { platform: 'all', collection: 'all', sale: false, q: '', sort: 'newest' };
+      S.filter = { platform: 'all', collection: 'all', sale: false, notOwned: false, q: '', sort: 'newest' };
       closePanel(); closeWalletMenu(); closeOpen();
       applyFilter();
     });
@@ -2078,6 +2227,18 @@
       applyFilter();
     });
     $('#sale-only').addEventListener('change', (e) => { S.filter.sale = e.target.checked; applyFilter(); });
+    $('#not-owned').addEventListener('change', (e) => {
+      if (e.target.checked && !hasWalletConnected()) {
+        e.target.checked = false;
+        toast('Connect your wallet to filter by ownership');
+        const wb = $('#btn-wallet');
+        if (wb) wb.click();
+        return;
+      }
+      S.filter.notOwned = e.target.checked;
+      if (S.filter.notOwned) fetchOwnedHoldings({ force: true });
+      applyFilter();
+    });
     $('#sort').addEventListener('change', (e) => { S.filter.sort = e.target.value; applyFilter(); });
     let searchTimer = null;
     $('#search').addEventListener('input', (e) => {
@@ -2233,6 +2394,7 @@
       platform: df.platform || 'all',
       collection: df.collection || 'all',
       sale: !!df.sale,
+      notOwned: false,
       q: '',
       sort: df.sort || 'newest',
     };
@@ -2241,19 +2403,21 @@
     if (urlp.get('c') && slugs.has(urlp.get('c'))) S.filter.collection = urlp.get('c');
     if (['all', 'objkt', 'transient'].includes(urlp.get('platform'))) S.filter.platform = urlp.get('platform');
     if (urlp.get('sale') === '1') S.filter.sale = true;
+    if (urlp.get('notowned') === '1') S.filter.notOwned = true;
     if (urlp.get('q')) S.filter.q = urlp.get('q');
     if (['newest', 'oldest', 'az', 'price_asc', 'price_desc'].includes(urlp.get('sort'))) S.filter.sort = urlp.get('sort');
     const deepWork = urlp.get('work');
     if (deepWork) {
       S.nonce = 7; // stable layout for shared links
       if (!S.items.some((it) => it.uid === deepWork)) { /* unknown id: ignore */ }
-      else if (S.filter.collection !== 'all' || S.filter.platform !== 'all' || S.filter.sale || S.filter.q) {
+      else if (S.filter.collection !== 'all' || S.filter.platform !== 'all' || S.filter.sale || S.filter.notOwned || S.filter.q) {
         // if the filters hide the deep-linked work, drop the filters so it is reachable with ← →
         const visible = S.items.some((it) => it.uid === deepWork
           && (S.filter.collection === 'all' || it.collection_slug === S.filter.collection)
           && (S.filter.platform === 'all' || it.platform === S.filter.platform)
-          && (!S.filter.sale || it.listing));
-        if (!visible) { S.filter.collection = 'all'; S.filter.platform = 'all'; S.filter.sale = false; S.filter.q = ''; }
+          && (!S.filter.sale || it.listing)
+          && (!S.filter.notOwned || !isOwnedByViewer(it)));
+        if (!visible) { S.filter.collection = 'all'; S.filter.platform = 'all'; S.filter.sale = false; S.filter.notOwned = false; S.filter.q = ''; }
       }
     }
 
