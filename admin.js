@@ -21,7 +21,7 @@
   }
 
   // ------------------------------------------------------------------ tabs
-  const TABS = ['about', 'organisation', 'highlights', 'print', 'catalogue'];
+  const TABS = ['about', 'organisation', 'highlights', 'print', 'catalogue', 'help'];
   let adminCfg = null;
   let currentTab = 'about';
   const shortAddr = (a) => (a && a.length > 12 ? a.slice(0, 6) + '…' + a.slice(-4) : a || '');
