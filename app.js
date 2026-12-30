@@ -96,6 +96,9 @@
     walletScript: null,
     buyArmed: {},
     buyPending: {},
+    liveHolders: {},
+    optimisticOwners: {},
+    liveReq: {},
     print: { options: null, quote: null },
     nonce: Math.floor(Math.random() * 1e9),
     imgLoaded: 0,
@@ -826,6 +829,69 @@
     '</div>';
   }
 
+  const TZKT_BALANCES_API = 'https://api.tzkt.io/v1/tokens/balances';
+  const TEZOS_BURN_ADDRESS = 'tz1burnburnburnburnburnburnburjAYjjX';
+
+  function applyLiveHolders(item, holders) {
+    if (!item || !Array.isArray(holders) || !holders.length) return;
+    const opt = S.optimisticOwners && S.optimisticOwners[item.uid];
+    let merged = holders.slice();
+    if (opt && opt.address) {
+      if (merged.some((h) => h && h.address === opt.address)) {
+        delete S.optimisticOwners[item.uid];
+      } else {
+        merged.push({ address: opt.address, quantity: Math.max(1, Number(opt.quantity) || 1) });
+      }
+    }
+    item.holders = merged;
+    item.owners = merged.length;
+    if (S.openUid === item.uid) {
+      const ownersEl = $('#d-owners', detailEl);
+      if (ownersEl) ownersEl.textContent = String(item.owners);
+      updateOwnedBadge(item);
+    }
+  }
+
+  function fetchLiveHolders(item, opts) {
+    if (!item || item.platform !== 'objkt' || !item.contract || !item.token_id) return;
+    const uid = item.uid;
+    const cached = S.liveHolders && S.liveHolders[uid];
+    if (!(opts && opts.force) && cached && (Date.now() - cached.ts) < 5000) {
+      applyLiveHolders(item, cached.holders.map((h) => ({ address: h.address, quantity: h.quantity })));
+      return;
+    }
+    const reqId = (fetchLiveHolders._seq = (fetchLiveHolders._seq || 0) + 1);
+    S.liveReq[uid] = reqId;
+    const url = TZKT_BALANCES_API +
+      '?token.contract=' + encodeURIComponent(item.contract) +
+      '&token.tokenId=' + encodeURIComponent(item.token_id) +
+      '&balance.gt=0&select=account.address,balance';
+    let ctrl = null, timer = null;
+    try { if (typeof AbortController !== 'undefined') { ctrl = new AbortController(); timer = setTimeout(() => ctrl.abort(), 7000); } } catch (e) { ctrl = null; }
+    fetch(url, ctrl ? { signal: ctrl.signal, headers: { Accept: 'application/json' } } : { headers: { Accept: 'application/json' } })
+      .then((r) => (r && r.ok ? r.json() : null))
+      .then((rows) => {
+        if (timer) clearTimeout(timer);
+        if (!Array.isArray(rows) || !rows.length) return;
+        if (S.liveReq[uid] !== reqId) return;
+        const seen = {};
+        const holders = [];
+        for (const row of rows) {
+          if (!row || typeof row !== 'object') continue;
+          const addr = row['account.address'] || (row.account && row.account.address) || row.address || '';
+          if (!addr || addr === TEZOS_BURN_ADDRESS) continue;
+          const qty = Number(row.balance != null ? row.balance : row.quantity);
+          if (!(qty > 0) || seen[addr]) continue;
+          seen[addr] = 1;
+          holders.push({ address: addr, quantity: qty });
+        }
+        if (!holders.length) return;
+        S.liveHolders[uid] = { ts: Date.now(), holders: holders.map((h) => ({ address: h.address, quantity: h.quantity })) };
+        applyLiveHolders(item, holders);
+      })
+      .catch(() => { if (timer) clearTimeout(timer); });
+  }
+
   function renderDetail(item) {
     const img = item.image || {};
     const Ls = item.listing;
@@ -981,6 +1047,7 @@
       q('#btn-sound').textContent = v.muted ? 'Sound on' : 'Sound off';
     };
     updateBuyButton(item);
+    fetchLiveHolders(item);
   }
 
   function setBuyStatus(html, kind) {
@@ -1040,6 +1107,8 @@
     if (existing) existing.quantity = (Number(existing.quantity) || 0) + 1;
     else item.holders.push({ address: addr, quantity: 1 });
     item.owners = Math.max(Number(item.owners) || 0, item.holders.length);
+    const rec = item.holders.find((h) => h && h.address === addr);
+    S.optimisticOwners[item.uid] = { address: addr, quantity: Math.max(1, Number(rec && rec.quantity) || 1) };
   }
 
   function updateBuyButton(item) {
@@ -1080,7 +1149,7 @@
   function updateBuyButtonNow() {
     if (S.openUid) {
       const it = S.byUid.get(S.openUid);
-      if (it) updateBuyButton(it);
+      if (it) { updateBuyButton(it); fetchLiveHolders(it); }
     }
   }
 
@@ -1465,6 +1534,7 @@
       if (res.confirmed) setBuyStatus('Purchase confirmed ✓ <a href="' + link + '" target="_blank" rel="noopener">view on tzkt ↗</a>', 'ok');
       else setBuyStatus('Transaction submitted ✓ <a href="' + link + '" target="_blank" rel="noopener">track on tzkt ↗</a>', 'ok');
       flashPurchase();
+      setTimeout(() => { if (S.byUid.get(item.uid)) fetchLiveHolders(item, { force: true }); }, 2500);
       toast('Purchase submitted · ' + shortHash(res.hash));
     } catch (err) {
       console.error(err);
