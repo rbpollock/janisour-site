@@ -3,6 +3,7 @@ import json
 import os
 import sys
 from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gallery_core as core
@@ -40,6 +41,11 @@ class handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         try:
+            qs = parse_qs(urlparse(self.path).query)
+            if (qs.get("hidden") or [""])[0] == "1":
+                res = core.get_hidden_items(self.headers.get("Cookie"))
+                status = 200 if res.get("ok") else (401 if res.get("auth_required") else 500)
+                return _send(self, status, res)
             _send(self, 200, {"organization": core.get_organization(),
                               "collections": core.get_catalog()["meta"]["collections"]}, "no-store")
         except Exception as exc:  # noqa: BLE001

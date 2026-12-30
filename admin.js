@@ -606,7 +606,7 @@
       const [cat, health, hidden] = await Promise.all([
         api('/api/catalog'),
         api('/api/health'),
-        api('/api/hidden').catch((e) => ({ ok: false, error: String((e && e.message) || e), items: [], counts: {} })),
+        api('/api/organization?hidden=1').catch((e) => ({ ok: false, error: String((e && e.message) || e), items: [], counts: {} })),
       ]);
       const meta = cat.meta || {};
       const t = meta.totals || {};
