@@ -1713,6 +1713,7 @@
 
   function hlPaint(h) {
     if (!hlBlockEl || !h) return;
+    if (window.I18N && window.I18N.localizeHighlight) h = window.I18N.localizeHighlight(h);
     const kick = h.date ? (h.date + ' · Highlight') : 'Highlight';
     hlBlockEl.innerHTML =
       '<div class="hlb-top"><span>' + esc(kick) + '</span><span aria-hidden="true">★</span></div>' +
@@ -1798,6 +1799,7 @@
     }
   }
   function highlightHtml(h) {
+    if (window.I18N && window.I18N.localizeHighlight) h = window.I18N.localizeHighlight(h);
     const photos = (h.photos || []).map((p) =>
       '<figure class="hl-photo"><a href="' + esc(p.url) + '" target="_blank" rel="noopener">' +
         '<img src="' + esc(p.url) + '" alt="' + esc(p.caption || h.title || 'Highlight photo') + '" loading="lazy">' +

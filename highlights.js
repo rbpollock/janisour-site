@@ -18,6 +18,7 @@
   const find = (slug) => state.list.find((h) => h.slug === slug) || null;
 
   function cardHtml(h) {
+    if (window.I18N && window.I18N.localizeHighlight) h = window.I18N.localizeHighlight(h);
     const bits = [];
     if ((h.photos || []).length) bits.push((h.photos.length === 1 ? '1 photo' : h.photos.length + ' photos'));
     if ((h.videos || []).length) bits.push((h.videos.length === 1 ? '1 video' : h.videos.length + ' videos'));
@@ -43,6 +44,7 @@
   }
 
   function highlightHtml(h) {
+    if (window.I18N && window.I18N.localizeHighlight) h = window.I18N.localizeHighlight(h);
     const photos = (h.photos || []).map((p) =>
       '<figure class="hl-photo"><a href="' + esc(p.url) + '" target="_blank" rel="noopener">' +
         '<img src="' + esc(p.url) + '" alt="' + esc(p.caption || h.title || 'Highlight photo') + '" loading="lazy">' +
@@ -88,7 +90,8 @@
     viewEl.setAttribute('aria-hidden', 'false');
     document.documentElement.style.overflow = 'hidden';
     document.body.style.overflow = 'hidden';
-    document.title = (h.title || 'Highlight') + ' — Highlights — Janisour';
+    const lh = (window.I18N && window.I18N.localizeHighlight) ? window.I18N.localizeHighlight(h) : h;
+    document.title = (lh.title || 'Highlight') + ' — Highlights — Janisour';
     const c = $('#hl-close'); if (c) c.focus({ preventScroll: true });
     syncUrl();
   }

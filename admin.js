@@ -743,6 +743,96 @@
       '</div>').join('');
   }
 
+  function hlTrRead(h, lang) {
+    const t = h.translations && typeof h.translations === 'object' ? h.translations[lang] : null;
+    return t && typeof t === 'object' ? t : {};
+  }
+  function hlTrLang(h, lang) {
+    if (!h.translations || typeof h.translations !== 'object' || Array.isArray(h.translations)) h.translations = {};
+    let x = h.translations[lang];
+    if (!x || typeof x !== 'object' || Array.isArray(x)) x = h.translations[lang] = {};
+    ['title', 'date', 'short', 'description'].forEach((f) => { if (typeof x[f] !== 'string') x[f] = ''; });
+    ['photos', 'videos', 'quotes', 'links'].forEach((k) => { if (!Array.isArray(x[k])) x[k] = []; });
+    return x;
+  }
+  function hlTrEntry(arr, idx, shape) {
+    while (arr.length <= idx) arr.push(shape === 'quote' ? { text: '', attribution: '' } : shape === 'link' ? { label: '' } : { caption: '' });
+    if (!arr[idx] || typeof arr[idx] !== 'object') arr[idx] = shape === 'quote' ? { text: '', attribution: '' } : shape === 'link' ? { label: '' } : { caption: '' };
+    return arr[idx];
+  }
+  function hlTrSyncArray(h, kind, action, idx) {
+    if (!h.translations || typeof h.translations !== 'object') return;
+    ['ko', 'fa'].forEach((lang) => {
+      const tr = h.translations[lang];
+      if (!tr || !Array.isArray(tr[kind])) return;
+      if (action === 'add') {
+        while (tr[kind].length < idx) tr[kind].push({});
+        tr[kind].splice(idx, 0, {});
+      } else if (action === 'del' && idx < tr[kind].length) {
+        tr[kind].splice(idx, 1);
+      }
+    });
+  }
+  function hlTrSection(h, lang, label) {
+    const tr = hlTrRead(h, lang);
+    const capAt = (kind, i) => {
+      const arr = Array.isArray(tr[kind]) ? tr[kind] : [];
+      const ent = arr[i];
+      if (!ent) return '';
+      return kind === 'quotes' ? (ent.text || '') : kind === 'links' ? (ent.label || '') : (ent.caption || '');
+    };
+    const attrAt = (i) => {
+      const arr = Array.isArray(tr.quotes) ? tr.quotes : [];
+      return (arr[i] && arr[i].attribution) || '';
+    };
+    const field = (f, labelText, wide, ta) => {
+      const val = esc(tr[f] || '');
+      const input = ta
+        ? '<textarea data-tr-field="' + f + '" data-tr-lang="' + lang + '" style="min-height:' + (f === 'description' ? 110 : 56) + 'px">' + val + '</textarea>'
+        : '<input type="text" data-tr-field="' + f + '" data-tr-lang="' + lang + '" value="' + val + '">';
+      return '<div class="adm-field' + (wide ? ' wide' : '') + '"><label>' + labelText + '</label>' + input + '</div>';
+    };
+    let html = '<details class="hl-adm-tr"><summary>' + esc(label) + '</summary>' +
+      '<p class="adm-note" style="margin:0 0 10px">Translations — leave blank to fall back to English.</p>' +
+      '<div class="adm-grid">' +
+        field('title', 'Title', true, false) +
+        field('date', 'Date', false, false) +
+        field('short', 'Short version (bright floating block on the wall)', true, true) +
+        field('description', 'Description', true, true) +
+      '</div>';
+    if (h.photos.length) {
+      html += '<div class="adm-field" style="margin-top:12px"><label>Photo captions</label>' +
+        h.photos.map((p, pi) =>
+          '<div class="hl-adm-tr-row"><span class="hl-adm-tr-ref">Photo ' + (pi + 1) + ' — ' + esc((p.caption || p.url || '').slice(0, 70)) + '</span>' +
+          '<input type="text" data-tr="photos" data-tr-lang="' + lang + '" data-tr-idx="' + pi + '" data-tr-key="caption" value="' + esc(capAt('photos', pi)) + '" placeholder="Caption (optional)"></div>'
+        ).join('') + '</div>';
+    }
+    if (h.videos.length) {
+      html += '<div class="adm-field" style="margin-top:12px"><label>Video captions</label>' +
+        h.videos.map((v, vi) =>
+          '<div class="hl-adm-tr-row"><span class="hl-adm-tr-ref">Video ' + (vi + 1) + ' — ' + esc((v.caption || v.url || '').slice(0, 70)) + '</span>' +
+          '<input type="text" data-tr="videos" data-tr-lang="' + lang + '" data-tr-idx="' + vi + '" data-tr-key="caption" value="' + esc(capAt('videos', vi)) + '" placeholder="Caption (optional)"></div>'
+        ).join('') + '</div>';
+    }
+    if (h.quotes.length) {
+      html += '<div class="adm-field" style="margin-top:12px"><label>Quotes</label>' +
+        h.quotes.map((qt, qi) =>
+          '<div class="hl-adm-tr-quote"><span class="hl-adm-tr-ref">Quote ' + (qi + 1) + ' — ' + esc((qt.text || '').slice(0, 80)) + '</span>' +
+          '<textarea data-tr="quotes" data-tr-lang="' + lang + '" data-tr-idx="' + qi + '" data-tr-key="text" placeholder="Quote / testimonial / selected comment">' + esc(capAt('quotes', qi)) + '</textarea>' +
+          '<input type="text" data-tr="quotes" data-tr-lang="' + lang + '" data-tr-idx="' + qi + '" data-tr-key="attribution" value="' + esc(attrAt(qi)) + '" placeholder="Attribution (optional)"></div>'
+        ).join('') + '</div>';
+    }
+    if (h.links.length) {
+      html += '<div class="adm-field" style="margin-top:12px"><label>Link labels</label>' +
+        h.links.map((l, li) =>
+          '<div class="hl-adm-tr-row"><span class="hl-adm-tr-ref">Link ' + (li + 1) + ' — ' + esc((l.label || l.url || '').slice(0, 70)) + '</span>' +
+          '<input type="text" data-tr="links" data-tr-lang="' + lang + '" data-tr-idx="' + li + '" data-tr-key="label" value="' + esc(capAt('links', li)) + '" placeholder="Label (e.g. View artwork)"></div>'
+        ).join('') + '</div>';
+    }
+    html += '</details>';
+    return html;
+  }
+
   function renderHlForm() {
     const wrap = $('#hl-form-wrap');
     if (!wrap) return;
@@ -807,6 +897,10 @@
           '<div><button type="button" class="adm-btn alt" id="hlf-add-quote">Add quote</button></div></div>' +
         '<div class="adm-field" style="margin-top:16px"><label>Links</label><div id="hlf-links">' + (links || '<p class="adm-note" style="margin:0 0 8px">No links yet.</p>') + '</div>' +
           '<div><button type="button" class="adm-btn alt" id="hlf-add-link">Add link</button></div></div>' +
+        '<div class="adm-field" style="margin-top:18px"><label>Translations (optional)</label>' +
+          hlTrSection(h, 'ko', '한국어 · Korean') +
+          hlTrSection(h, 'fa', 'فارسی · Farsi') +
+        '</div>' +
         '<div class="adm-actions"><button type="button" class="adm-btn alt" id="hlf-done">Done editing</button></div>' +
       '</div>';
   }
@@ -979,6 +1073,15 @@
       } else if (e.target.dataset.vf && e.target.dataset.vi != null) {
         const v = h.videos[Number(e.target.dataset.vi)];
         if (v) v[e.target.dataset.vf] = e.target.value;
+      } else if (e.target.dataset.trField && e.target.dataset.trLang) {
+        const tr = hlTrLang(h, e.target.dataset.trLang);
+        tr[e.target.dataset.trField] = e.target.value;
+      } else if (e.target.dataset.tr && e.target.dataset.trLang && e.target.dataset.trIdx != null && e.target.dataset.trKey) {
+        const tr = hlTrLang(h, e.target.dataset.trLang);
+        const kind = e.target.dataset.tr, idx = Number(e.target.dataset.trIdx);
+        const shape = kind === 'quotes' ? 'quote' : kind === 'links' ? 'link' : 'caption';
+        const ent = hlTrEntry(tr[kind], idx, shape);
+        ent[e.target.dataset.trKey] = e.target.value;
       }
     });
     wrap.addEventListener('click', (e) => {
@@ -986,15 +1089,15 @@
       if (!h) return;
       const t = e.target.closest && e.target.closest('button');
       if (t) {
-        if (t.id === 'hlf-add-photo') { h.photos.push({ url: '', caption: '' }); renderHlForm(); }
-        else if (t.id === 'hlf-add-video') { h.videos.push({ url: '', caption: '' }); renderHlForm(); }
-        else if (t.dataset.hlVdel != null) { h.videos.splice(Number(t.dataset.hlVdel), 1); renderHlForm(); }
-        else if (t.id === 'hlf-add-quote') { h.quotes.push({ text: '', attribution: '' }); renderHlForm(); }
-        else if (t.id === 'hlf-add-link') { h.links.push({ label: '', url: '' }); renderHlForm(); }
+        if (t.id === 'hlf-add-photo') { hlTrSyncArray(h, 'photos', 'add', h.photos.length); h.photos.push({ url: '', caption: '' }); renderHlForm(); }
+        else if (t.id === 'hlf-add-video') { hlTrSyncArray(h, 'videos', 'add', h.videos.length); h.videos.push({ url: '', caption: '' }); renderHlForm(); }
+        else if (t.dataset.hlVdel != null) { const idx = Number(t.dataset.hlVdel); hlTrSyncArray(h, 'videos', 'del', idx); h.videos.splice(idx, 1); renderHlForm(); }
+        else if (t.id === 'hlf-add-quote') { hlTrSyncArray(h, 'quotes', 'add', h.quotes.length); h.quotes.push({ text: '', attribution: '' }); renderHlForm(); }
+        else if (t.id === 'hlf-add-link') { hlTrSyncArray(h, 'links', 'add', h.links.length); h.links.push({ label: '', url: '' }); renderHlForm(); }
         else if (t.id === 'hlf-done') { hlState.edit = null; renderHlList(); renderHlForm(); }
-        else if (t.dataset.hlPdel != null) { h.photos.splice(Number(t.dataset.hlPdel), 1); renderHlForm(); }
-        else if (t.dataset.hlQdel != null) { h.quotes.splice(Number(t.dataset.hlQdel), 1); renderHlForm(); }
-        else if (t.dataset.hlLdel != null) { h.links.splice(Number(t.dataset.hlLdel), 1); renderHlForm(); }
+        else if (t.dataset.hlPdel != null) { const idx = Number(t.dataset.hlPdel); hlTrSyncArray(h, 'photos', 'del', idx); h.photos.splice(idx, 1); renderHlForm(); }
+        else if (t.dataset.hlQdel != null) { const idx = Number(t.dataset.hlQdel); hlTrSyncArray(h, 'quotes', 'del', idx); h.quotes.splice(idx, 1); renderHlForm(); }
+        else if (t.dataset.hlLdel != null) { const idx = Number(t.dataset.hlLdel); hlTrSyncArray(h, 'links', 'del', idx); h.links.splice(idx, 1); renderHlForm(); }
       }
     });
     wrap.addEventListener('change', (e) => {

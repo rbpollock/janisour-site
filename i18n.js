@@ -142,6 +142,9 @@
       'Quote / testimonial / selected comment': '인용 / 추천사 / 선택된 댓글', 'Attribution (optional)': '출처 (선택)',
       'Label (e.g. Instagram)': '라벨 (예: Instagram)', 'Label (e.g. View artwork)': '라벨 (예: 작품 보기)',
       'Hidden': '숨김', 'Hidden items': '숨긴 항목', 'Reason': '사유', '(untitled)': '(제목 없음)',
+      'Translations (optional)': '번역 (선택)', 'Translations — leave blank to fall back to English.': '번역 — 비워 두면 영어로 표시됩니다.',
+      'Photo': '사진', 'Quote': '인용', 'Link': '링크', 'Caption': '캡션', 'Video caption': '영상 캡션', 'Photo caption': '사진 캡션',
+      'Photo captions': '사진 캡션', 'Video captions': '영상 캡션', 'Quotes': '인용', 'Link labels': '링크 라벨',
       'Burned · 0 owners': '소각됨 · 소유자 0명', 'Hidden manually': '수동으로 숨김',
       'Auto-hidden works have 0 owners on-chain (burned). Manually hidden works can be restored here or on the Organisation tab.': '자동 숨김 작품은 온체인 소유자가 0명입니다(소각됨). 수동으로 숨긴 작품은 여기 또는 구성 탭에서 복원할 수 있습니다.',
       'No hidden items. Works burned on-chain (0 owners) hide automatically, and “Hide from site” on a work hides it manually.': '숨긴 항목이 없습니다. 온체인에서 소각된(소유자 0명) 작품은 자동으로 숨겨지며, 작품의 “사이트에서 숨기기”로 수동 숨김할 수 있습니다.',
@@ -281,6 +284,9 @@
       'Quote / testimonial / selected comment': 'نقل‌قول / نظر / یادداشت برگزیده', 'Attribution (optional)': 'نام گوینده (اختیاری)',
       'Label (e.g. Instagram)': 'برچسب (مثلاً Instagram)', 'Label (e.g. View artwork)': 'برچسب (مثلاً مشاهده اثر)',
       'Hidden': 'پنهان', 'Hidden items': 'موارد پنهان', 'Reason': 'دلیل', '(untitled)': '(بدون عنوان)',
+      'Translations (optional)': 'ترجمه‌ها (اختیاری)', 'Translations — leave blank to fall back to English.': 'ترجمه‌ها — خالی بگذارید تا انگلیسی نمایش داده شود.',
+      'Photo': 'عکس', 'Quote': 'نقل‌قول', 'Link': 'پیوند', 'Caption': 'توضیح', 'Video caption': 'توضیح ویدیو', 'Photo caption': 'توضیح عکس',
+      'Photo captions': 'توضیحات عکس‌ها', 'Video captions': 'توضیحات ویدیوها', 'Quotes': 'نقل‌قول‌ها', 'Link labels': 'برچسب‌های پیوند',
       'Burned · 0 owners': 'سوخته · ۰ مالک', 'Hidden manually': 'پنهان‌شده دستی',
       'Auto-hidden works have 0 owners on-chain (burned). Manually hidden works can be restored here or on the Organisation tab.': 'آثار پنهان‌شده خودکار در زنجیره ۰ مالک دارند (سوخته‌اند). آثار پنهان‌شده دستی را می‌توانید اینجا یا در برگه سازمان‌دهی بازگردانید.',
       'No hidden items. Works burned on-chain (0 owners) hide automatically, and “Hide from site” on a work hides it manually.': 'مورد پنهانی نیست. آثار سوخته‌شده در زنجیره (۰ مالک) به‌طور خودکار پنهان می‌شوند و «پنهان کردن از سایت» در صفحه اثر، آن را دستی پنهان می‌کند.',
@@ -397,6 +403,43 @@
       }
     }
     return str;
+  }
+
+  function localizeHighlight(h) {
+    if (!h || typeof h !== 'object') return h;
+    const lang = state.lang;
+    const trs = h.translations;
+    if (!lang || lang === 'en' || !trs || typeof trs !== 'object') return h;
+    const tr = trs[lang];
+    if (!tr || typeof tr !== 'object') return h;
+    const out = Object.assign({}, h);
+    ['title', 'date', 'short', 'description'].forEach((f) => {
+      if (tr[f]) out[f] = tr[f];
+    });
+    out.photos = (h.photos || []).map((p, i) => {
+      const tp = Array.isArray(tr.photos) ? tr.photos[i] : null;
+      const cap = tp && tp.caption ? tp.caption : ((p && p.caption) || '');
+      return Object.assign({}, p, { caption: cap });
+    });
+    out.videos = (h.videos || []).map((v, i) => {
+      const tv = Array.isArray(tr.videos) ? tr.videos[i] : null;
+      const cap = tv && tv.caption ? tv.caption : ((v && v.caption) || '');
+      return Object.assign({}, v, { caption: cap });
+    });
+    out.quotes = (h.quotes || []).map((q, i) => {
+      const tq = Array.isArray(tr.quotes) ? tr.quotes[i] : null;
+      return Object.assign({}, q, {
+        text: (tq && tq.text) ? tq.text : (q && q.text) || '',
+        attribution: (tq && tq.attribution) ? tq.attribution : (q && q.attribution) || '',
+      });
+    });
+    out.links = (h.links || []).map((l, i) => {
+      const tl = Array.isArray(tr.links) ? tr.links[i] : null;
+      return Object.assign({}, l, {
+        label: (tl && tl.label) ? tl.label : (l && l.label) || (l && l.url) || '',
+      });
+    });
+    return out;
   }
 
   function t(key, vars) {
@@ -550,6 +593,6 @@
     setInterval(updateLangButtons, 1500);
   }
 
-  window.I18N = { get lang() { return state.lang; }, get dir() { return state.dir; }, LANGS, META, t, translate: translateString, setLang, cycleLang, detectLang, applyAll };
+  window.I18N = { get lang() { return state.lang; }, get dir() { return state.dir; }, LANGS, META, t, translate: translateString, localizeHighlight, setLang, cycleLang, detectLang, applyAll };
   init();
 })();

@@ -276,6 +276,80 @@ def _hl_safe_url(url, allow_relative=True):
     return ""
 
 
+def _clean_highlight_translations(raw):
+    """Normalise per-language highlight overrides: {ko: {title, date, short,
+    description, photos:[{caption}], videos:[{caption}], quotes:[{text,
+    attribution}], links:[{label}]}, fa: {...}}. Empty translated fields fall
+    back to the English base fields at render time."""
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw:
+            return {}
+        try:
+            raw = json.loads(raw)
+        except Exception:
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for lang in ("ko", "fa"):
+        tr = raw.get(lang)
+        if not isinstance(tr, dict):
+            continue
+        item = {}
+        for field, lim in (("title", 160), ("date", 80), ("short", 280), ("description", 8000)):
+            val = str(tr.get(field) or "").strip()
+            if val:
+                item[field] = val[:lim]
+        # caption arrays keep index alignment with the base photos/videos
+        for kind, lim in (("photos", 160), ("videos", 160)):
+            src = tr.get(kind)
+            if not isinstance(src, list):
+                continue
+            arr, last = [], -1
+            for idx, ent in enumerate(src[:24 if kind == "photos" else 8]):
+                if isinstance(ent, str):
+                    cap = ent.strip()[:lim]
+                elif isinstance(ent, dict):
+                    cap = str(ent.get("caption") or "").strip()[:lim]
+                else:
+                    cap = ""
+                arr.append({"caption": cap})
+                if cap:
+                    last = idx
+            if last >= 0:
+                item[kind] = arr[:last + 1]
+        # quotes keep index alignment
+        srcq = tr.get("quotes")
+        if isinstance(srcq, list):
+            arr, last = [], -1
+            for idx, qt in enumerate(srcq[:30]):
+                if isinstance(qt, dict):
+                    txt = str(qt.get("text") or "").strip()[:1000]
+                    att = str(qt.get("attribution") or "").strip()[:160]
+                else:
+                    txt, att = "", ""
+                arr.append({"text": txt, "attribution": att})
+                if txt or att:
+                    last = idx
+            if last >= 0:
+                item["quotes"] = arr[:last + 1]
+        # link labels keep index alignment
+        srcl = tr.get("links")
+        if isinstance(srcl, list):
+            arr, last = [], -1
+            for idx, ln in enumerate(srcl[:8]):
+                lab = str((ln.get("label") if isinstance(ln, dict) else "") or "").strip()[:120]
+                arr.append({"label": lab})
+                if lab:
+                    last = idx
+            if last >= 0:
+                item["links"] = arr[:last + 1]
+        if item:
+            out[lang] = item
+    return out
+
+
 def _clean_highlights(raw):
     """Validate / normalise the highlights list (stored as bloks in Storyblok)."""
     if not isinstance(raw, list):
@@ -328,6 +402,7 @@ def _clean_highlights(raw):
             "videos": videos,
             "quotes": quotes,
             "links": links,
+            "translations": _clean_highlight_translations(item.get("translations")),
         })
     return out
 
@@ -367,6 +442,7 @@ def _sb_highlights_from_bloks(bloks):
             "videos": videos,
             "quotes": quotes,
             "links": links,
+            "translations": b.get("translations"),
         })
     return _clean_highlights(raw)
 
@@ -394,6 +470,7 @@ def _highlights_to_bloks(highlights):
             "links": "\n".join(
                 ((l.get("label") or l.get("url") or "") + " | " + (l.get("url") or ""))
                 for l in (h.get("links") or []) if l.get("url")),
+            "translations": json.dumps(h.get("translations") or {}, ensure_ascii=False) if h.get("translations") else "",
         })
     return bloks
 
