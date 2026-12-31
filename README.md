@@ -338,93 +338,103 @@ signature, set cookie), `POST /api/admin/logout`.
 | GET | `/api/refresh` | job status + log |
 | GET | `/api/health` | counts, generated_at, provider/storyblok flags |
 
-## Room — gaussian-splat galleries (`/room`)
+## Room — a wallet-gated 3D mesh gallery (`/room`)
 
-An experimental 3D room built on public SuperSplat scenes. Visitors walk
-through a gaussian-splat interior and hang the Janis photographs their
-connected Tezos wallet owns on the walls.
+An immersive room built on the CC-BY **"Richard's Art Gallery - Audio Tour"**
+model by *shinymagic* (Sketchfab), extended with a Sculta-generated ring of
+right-angle hallways so every Janis work fits. Visitors walk the gallery and
+hang the Janis photographs their connected Tezos wallet owns on the walls.
+Attribution is shown bottom-left in the room (`#room-credit`, CC BY 4.0) —
+required by the model licence.
 
-- **Galleries** — the room can host several splat scenes ("galleries"). Their
-  configuration lives in `data/rooms.json` (local / seed) and in the Storyblok
-  `organisation` story's `rooms_json` field (hosted read/write). Shape:
-  `{ version, default, galleries: [{ id, name, scene: { contentUrl,
-  posterUrl, collisionUrl?, budget }, initial: { position, target, fov },
-  views: [{ name, pivot, position, target, fov }], slots: [{ id, pos,
-  normal, w, h }] }] }`. Three galleries ship by default:
-  **Jaffa Museum Gallery** (`3fafb272`, 8 slots), **Zhouqian Gallery**
-  (`abbb0a8c`, 9 slots) and **Lobby Loft** (`664fc54c`, 6 slots, also has a
-  voxel `collisionUrl`). `gallery_core._clean_rooms()` validates/clamps every
-  field on both save and read; `get_organization()` returns the rooms
-  config, `POST /api/organization {"rooms": …}` saves it (Storyblok admin
-  session on production, direct write to `data/rooms.json` locally).
-- **Engine** — `gallery/src/room.js` bundles `@playcanvas/supersplat-viewer`
-  (`createViewer` with `ui:false`, WebGL) plus PlayCanvas directly
-  (`gallery/package.json`, `npm run build` → `vendor/janis-room.js` +
-  `vendor/janis-room.css`). Scenes load from the SuperSplat CloudFront CDN
-  (`https://d28zzqy0iyovbz.cloudfront.net/<hash>/v1/meta.json` or
-  `lod-meta.json`, CORS `*`). `zstd-decoder.wasm` / `gsaf-decoder.wasm` must
-  sit beside the bundle in `vendor/` (the IIFE build has no `import.meta.url`).
-- **Gallery chooser** — the bar's gallery name opens a menu of the configured
-  galleries (poster thumbnails). Switching destroys the viewer and boots the
-  next scene; the choice is kept in `?g=<id>` and `localStorage`.
-- **Access gate** — `/room` only unlocks for a connected wallet that owns at
-  least one Janis work (checked with the same TzKT `/v1/tokens/balances`
-  query as the main page; catalogue holders fallback). Everyone else sees a
-  blurred-poster gate with a **Connect wallet** button. Admin wallets also get
-  in (with a preview set of works) so they can edit the placeholders. The main
-  site's nav has **no Room link**; instead `app.js` builds an owner-only
-  magenta tile (`roomCell`, `.room-cell`, uid `__room__`) that is spliced into
-  the wall as the third cell (after About) when `S.roomEligible` is true —
-  i.e. a connected wallet that owns work, or an admin. Clicking it opens
-  `/room`. `updateRoomLink()` recomputes eligibility whenever wallet/ownership
-  state changes and triggers `layout()`; the top bar's wrappers are
-  `pointer-events: none` (only `.bar-btn` is clickable) so the top-row tiles
-  are not blocked by it.
-- **Hanging works** — `/api/catalog` filtered to `CREATOR_ADDRESS` (Janis);
-  owned works (newest first) auto-hang into free slots on load or are restored
-  from the per-address, per-gallery layout in
-  `localStorage['janis-room:<tz>:<gallery>']`. The **Your works** tray toggles
-  works on/off the wall, **Hang all** / **Clear** fill or empty slots.
-  Clicking a hung work opens its info card; clicking an empty placeholder
-  hangs the next unhung work. Works are fitted inside each slot keeping aspect
-  ratio, with a dark frame quad behind; empty slots show a dashed "+"
-  placeholder. Clicks are resolved by ray-casting the slot planes with the
-  PlayCanvas camera (`screenToWorld` + `getPosition`).
-- **Shared slots across galleries** — a framed artwork hangs into the *same*
-  `slotEntities` map used by the placeholders; the placeholder texture and
-  quad mesh are shared, textures are cached per URL.
-- **Admin placeholder editor** — admin wallets see **Edit** in the bar.
-  Edit mode hides the hung works, shows every slot as a draggable target and
-  opens the placeholders panel: clicking a wall samples the splat surface
-  with `picker.pickSurface` (normal horizontalised, facing the camera, reject
-  floor/ceiling/windows), adds a slot and selects it. Selected slots can be
-  resized (W/H), moved to a clicked wall point (**Move**), deleted
-  (**Delete** / Backspace) or duplicated-guard by re-clicking near a slot.
-  **Set opening view** stores the current camera pose/fov as the gallery's
-  `initial` view. **Save** posts the whole rooms config (signing the admin
-  challenge through `ensureAdminSession()` on 401); **Discard** re-fetches the
-  saved config; closing the panel reverts unsaved edits and restores the hung
-  works. `paint` clicks are ignored while dragging and after a 650 ms/6 px
-  movement threshold, so orbiting still works.
-- **Camera / views** — each gallery's `views` become viewer annotations used
-  by the **Views** menu (`viewer.selectAnnotation(i)`). The viewer's idle
-  camera is paused on `loaded` and the mode is set to `orbit`. **Walk** (or
-  WASD) switches to `fly`; Esc frees the cursor and returns to `orbit`.
-  `#btn-mode` ("Walk"/"Look") toggles with `gamingControls=false` so no
-  pointer lock is forced.
-- **Routing/deploy** — `room.html` is a byte-for-byte mirror of `gallery.html`
-  (`/room` and `/gallery` both serve the page via `cleanUrls`; a `vercel.json`
-  rewrite from `/room` to `/gallery.html` 404s under `cleanUrls`, so none is
-  used — keep the two HTML files in sync when editing markup, and `server.py`
-  maps both routes). `gallery/` (build sources) and `gallery/node_modules/`
-  are ignored by Vercel while `vendor/janis-room.*` and the two wasm files ship
-  as static assets.
-  `data/rooms.json` is the fallback/seed when the Storyblok story has no
-  `rooms_json` yet. The Storyblok `organisation` component needs the
-  `rooms_json` textarea field (`_ensure_org_rooms_field()` adds it, and it is
-  in `scripts/storyblok_setup.py`). `window.__room` exposes
-  `simulateTez(address)`, `switchGallery(id)`, `enterEditMode()`,
-  `saveRoomsConfig()`, etc. for local testing.
+- **Assets / rebuild** — `scripts/room_build.py <source.glb>` produces:
+  - `models/gallery.glb` — editable base: original pencil-drawing artworks and
+    the closed east door removed, west doorway cut into Room C, animation
+    stripped, textures downscaled/WebP + quantized (≈7.5 MB);
+  - `models/gallery_annex.glb` + `models/annex.sculta` — the annex: a 2.6 m-wide
+    ring corridor (x −17.3..33.3, z −12.3..12.3) with east/west connectors into
+    Rooms A and C, skirting, ceiling light strips and door collars, built with
+    the local Sculta-Pipe (`sculta eval --strict --scene`);
+  - `data/rooms.json` — the single `richards` gallery config (see below).
+  Requires the Sculta binary (`SCULTA_BIN`) and `npx gltf-transform` in
+  `gallery/` (`npm install`). The original Sketchfab GLB is not committed;
+  the two output GLBs and `.sculta` source are.
+- **Valid wall space** — `scripts/room_build.py` defines the `walls` array:
+  measured wall surfaces of the two round rooms (true centres/radii, arcs cut
+  around doors, curtain/spotlight, plant and projection props), the original
+  corridor's true wall planes (split around a projection piece), and every
+  annex wall face. Line walls: `{ id, type:"line", a:[x,z], b:[x,z], n:[nx,nz],
+  y0, y1, pad }`; round-room arcs: `{ id, type:"arc", c:[x,z], r, a0, a1, y0,
+  y1, pad }`. Slot layout is optimised from this wall network: each run is
+  tiled with evenly spaced rows (2 rows on 3 m annex walls, 1 row in the 2.5 m
+  original rooms/corridor) at a 1.30–1.32 m pitch inside the wall's usable
+  height band and end padding, producing 482 slots (S001…S482, ordered from
+  the Room A entrance along the corridor, Room C and around the ring). The
+  config shape is `{ version, default, galleries: [{ id, name, scene:
+  { modelUrl, annexUrl }, attribution:{ title, author, license, url },
+  initial:{ position, target, fov }, views:[{ name, pivot, position, target,
+  fov }], walls:[…], slots:[{ id, pos, normal, w, h }] }] }`. It lives in
+  `data/rooms.json` and the Storyblok `organisation` story's `rooms_json`
+  field; `gallery_core._clean_rooms()` validates/clamps walls, slots (max 800)
+  and attribution; `POST /api/organization {"rooms": …}` saves it (Storyblok
+  admin session in production, direct write locally).
+- **Engine** — `gallery/src/room.js` is a three.js app (`GLTFLoader`,
+  `gallery/package.json` with `npm run build` → `vendor/janis-room.js` +
+  `vendor/janis-room.css`, minified). The original rooms render with their
+  baked unlit materials; the annex gets procedural canvas textures
+  (plaster/wood-plank/ceiling) mapped with world-space box UVs and unlit
+  materials so both halves match. Artworks are individual planes; all frames
+  share one `InstancedMesh`; 482 placeholders share two dashed canvas
+  materials. Controls: drag to look, wheel to dolly, **Walk** toggles WASD
+  free-roam at eye height 1.62 m (Shift = faster, Esc returns to Look), and
+  the **Views** menu flies the camera to the saved views over 620 ms. Gate and
+  magenta owner tile on the main page are unchanged (`app.js` `roomCell`,
+  `S.roomEligible`).
+- **Hanging works** — owned works (newest first, `/api/catalog` filtered to
+  `CREATOR_ADDRESS`) auto-hang into the lowest-numbered free slots on load, or
+  restore from `localStorage['janis-room:<tz>:<gallery>']`. **Your works**
+  tray: click an item to hang/unhang; **drag** an item from the tray onto the
+  scene to see a green/red in-world ghost rect that snaps to the nearest free
+  slot on the wall under the cursor (red + toast when that wall has no free
+  slot). **Hang all** fills up to capacity; **Clear** empties. Clicking a hung
+  work opens its info card (three raycast on the art meshes). Works are fitted
+  to slot aspect ratios with a dark frame behind.
+- **Admin placeholder editor** — admin wallets get **Edit**. Edit mode hides
+  hung works, shows all placeholders and opens the panel:
+  - **click a wall** to add a placeholder snapped to the nearest valid wall
+    run (clamped inside the wall's height/end bounds and nudged to the nearest
+    non-overlapping spot; clicking near an existing placeholder selects it);
+  - **drag a placeholder** to grab and slide it along the walls live (it snaps
+    to the wall under the cursor, avoids overlaps, and snaps back with a toast
+    when no free space is available);
+  - selected placeholders can be resized (W/H), **Move** (click a new wall
+    spot), deleted (`Delete`/Backspace) and **Set opening view** stores the
+    camera pose/fov as `initial`;
+  - **Fill empty walls** re-tiles any unoccupied valid wall space with slots;
+  - **Save** posts the whole rooms config (signing the admin challenge on 401)
+    — the response (`data.organization.rooms` or `data.rooms`) refreshes the
+    in-memory config; **Discard** re-fetches the saved config.
+- **Wall snapping / programmatic placeholders** — all snapping uses the
+  analytic `walls` network (fast ray/plane and ray/circle intersections, no
+  mesh picking). `window.__room.placeholders` exposes:
+  `list()`, `walls()`, `add({ wallId, t, y, w, h } | { pos:[x,y,z], w, h })`,
+  `addMany([...])`, `fill({ w, h, pitch })`, `remove(id)`,
+  `move(id, { wallId, t, y } | { pos })`, plus `window.__room.snap(pos, w, h)`
+  returning the snapped position/normal/wall. Additions made in edit mode mark
+  the config dirty for **Save**; outside edit mode updates are in-memory until
+  `saveRoomsConfig()` is called (admin session required).
+- **Routing/deploy** — `room.html` mirrors `gallery.html` (`/room` and
+  `/gallery` both serve it; `cleanUrls` makes a `/room` rewrite unusable — keep
+  both files in sync). `gallery/` build sources are ignored by Vercel;
+  `models/` (two GLBs + `.sculta`) and `vendor/janis-room.*` ship as static
+  assets. `server.py` maps both routes and serves `models/`. `data/rooms.json`
+  is the fallback/seed when Storyblok has no `rooms_json`. `window.__room` also
+  exposes `simulateTez(address)`, `switchGallery(id)`, `hang/unhang/toggleItem/
+  hangAll/clearWorks`, `enterEditMode/exitEditMode`, `saveRoomsConfig`,
+  `discardEdit`, `setOpeningView`, `toggleMode`, `view(i)`, `flyToView(v)` and
+  `placeholders` for local automation.
+- **Future (not built yet)** — live chat and visitor avatars in the room, and a
+  radio playing a curated Janis playlist.
 
 ## Admin handoff document (`/admin#help` → `/admin/handoff`)
 

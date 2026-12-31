@@ -513,19 +513,38 @@ def _clean_rooms(raw):
             continue
         name = str(g.get("name") or gid).strip()[:48] or gid
         sc = g.get("scene") if isinstance(g.get("scene"), dict) else {}
+        model_url = str(sc.get("modelUrl") or "").strip()
         content_url = str(sc.get("contentUrl") or "").strip()
-        if not content_url.startswith("https://"):
-            continue
         poster = str(sc.get("posterUrl") or "").strip()
         collision = str(sc.get("collisionUrl") or "").strip()
-        try:
-            budget = float(sc.get("budget") if isinstance(sc.get("budget"), (int, float)) else 2)
-        except Exception:  # noqa: BLE001
-            budget = 2.0
-        budget = round(max(0.5, min(10.0, budget)), 2)
-        scene = {"contentUrl": content_url, "posterUrl": poster, "budget": budget}
-        if collision.startswith("https://"):
-            scene["collisionUrl"] = collision
+        if model_url.startswith("/") or model_url.startswith("https://"):
+            # mesh gallery (three.js GLB scene, optional annex GLB)
+            annex_url = str(sc.get("annexUrl") or "").strip()
+            scene = {"modelUrl": model_url}
+            if annex_url.startswith("/") or annex_url.startswith("https://"):
+                scene["annexUrl"] = annex_url
+            if poster.startswith("/") or poster.startswith("https://"):
+                scene["posterUrl"] = poster
+        elif content_url.startswith("https://"):
+            try:
+                budget = float(sc.get("budget") if isinstance(sc.get("budget"), (int, float)) else 2)
+            except Exception:  # noqa: BLE001
+                budget = 2.0
+            budget = round(max(0.5, min(10.0, budget)), 2)
+            scene = {"contentUrl": content_url, "posterUrl": poster, "budget": budget}
+            if collision.startswith("https://"):
+                scene["collisionUrl"] = collision
+        else:
+            continue
+        attribution = None
+        attr = g.get("attribution") if isinstance(g.get("attribution"), dict) else None
+        if attr:
+            attribution = {
+                "title": str(attr.get("title") or "")[:80],
+                "author": str(attr.get("author") or "")[:80],
+                "license": str(attr.get("license") or "")[:40],
+                "url": str(attr.get("url") or "")[:300],
+            }
         initial = g.get("initial") if isinstance(g.get("initial"), dict) else {}
         ipos = _rooms_num_list(initial.get("position"))
         itar = _rooms_num_list(initial.get("target"))
@@ -556,9 +575,71 @@ def _clean_rooms(raw):
                 "target": _rooms_r3(vt),
                 "fov": round(max(30.0, min(120.0, vfov)), 1),
             })
+        walls = []
+        used_wids = set()
+        for w in (g.get("walls") or [])[:64]:
+            if not isinstance(w, dict):
+                continue
+            wtype = str(w.get("type") or "").strip().lower()
+            wid = re.sub(r"[^A-Za-z0-9_-]", "", str(w.get("id") or ""))[:24] or ("W%d" % (len(walls) + 1))
+            while wid in used_wids:
+                wid += "x"
+            try:
+                wy0 = float(w.get("y0") if isinstance(w.get("y0"), (int, float)) else 0.5)
+                wy1 = float(w.get("y1") if isinstance(w.get("y1"), (int, float)) else 2.5)
+                wpad = float(w.get("pad") if isinstance(w.get("pad"), (int, float)) else 0.4)
+            except Exception:  # noqa: BLE001
+                wy0, wy1, wpad = 0.5, 2.5, 0.4
+            wy0 = round(max(0.0, min(4.5, wy0)), 2)
+            wy1 = round(max(0.0, min(4.5, wy1)), 2)
+            if wy1 - wy0 < 0.25:
+                continue
+            wpad = round(max(0.0, min(2.5, wpad)), 2)
+            if wtype == "line":
+                wa = _rooms_num_list(w.get("a"), 2)
+                wb = _rooms_num_list(w.get("b"), 2)
+                wn = _rooms_num_list(w.get("n"), 2)
+                if not wa or not wb or not wn:
+                    continue
+                if math.hypot(wb[0] - wa[0], wb[1] - wa[1]) < 0.4:
+                    continue
+                nl = math.hypot(wn[0], wn[1])
+                if nl < 1e-4:
+                    continue
+                walls.append({
+                    "id": wid, "type": "line",
+                    "a": [round(wa[0], 3), round(wa[1], 3)],
+                    "b": [round(wb[0], 3), round(wb[1], 3)],
+                    "n": [round(wn[0] / nl, 5), round(wn[1] / nl, 5)],
+                    "y0": wy0, "y1": wy1, "pad": wpad,
+                })
+                used_wids.add(wid)
+            elif wtype == "arc":
+                wc = _rooms_num_list(w.get("c"), 2)
+                if not wc:
+                    continue
+                try:
+                    wr = float(w.get("r"))
+                    wa0 = float(w.get("a0"))
+                    wa1 = float(w.get("a1"))
+                except Exception:  # noqa: BLE001
+                    continue
+                if not (1.0 <= wr <= 60.0):
+                    continue
+                if wa1 <= wa0:
+                    wa1 += 360.0
+                if wa1 - wa0 < 2.0 or wa1 - wa0 > 360.0:
+                    continue
+                walls.append({
+                    "id": wid, "type": "arc",
+                    "c": [round(wc[0], 3), round(wc[1], 3)],
+                    "r": round(wr, 3), "a0": round(wa0, 2), "a1": round(wa1, 2),
+                    "y0": wy0, "y1": wy1, "pad": wpad,
+                })
+                used_wids.add(wid)
         slots = []
         used_ids = set()
-        for s in (g.get("slots") or [])[:40]:
+        for s in (g.get("slots") or [])[:800]:
             if not isinstance(s, dict):
                 continue
             sp = _rooms_num_list(s.get("pos"))
@@ -589,14 +670,19 @@ def _clean_rooms(raw):
                 "w": w,
                 "h": h,
             })
-        out.append({
+        entry = {
             "id": gid,
             "name": name,
             "scene": scene,
             "initial": {"position": _rooms_r3(ipos), "target": _rooms_r3(itar), "fov": ifov},
             "views": views,
             "slots": slots,
-        })
+        }
+        if attribution:
+            entry["attribution"] = attribution
+        if walls:
+            entry["walls"] = walls
+        out.append(entry)
         seen.add(gid)
     if not out:
         return None

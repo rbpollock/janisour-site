@@ -4,11 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/room.js --bundle --minify --format=iife --target=es2020 --alias:crypto=./src/crypto-shim.js --outfile=../vendor/janis-room.js"
+    "build": "esbuild src/room.js --bundle --minify --format=iife --target=es2020 --outfile=../vendor/janis-room.js"
   },
   "dependencies": {
-    "@playcanvas/supersplat-viewer": "1.44.0",
-    "playcanvas": "2.24.3",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.25.0",
+    "three": "^0.180.0"
   }
 }

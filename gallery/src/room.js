@@ -1,139 +1,547 @@
-// Janisour Room — a wallet-gated gaussian-splat gallery.
+// Janisour Room — a wallet-gated 3D mesh gallery.
+// Built on the CC-BY "Richard's Art Gallery - Audio Tour" model by shinymagic,
+// extended with Sculta-generated ring hallways so every Janis work fits.
 // Owners hang the Janis works they hold; admin wallets edit the wall slots
-// (and pick between the configured galleries) interactively in the scene.
-// Bundled by esbuild into vendor/janis-room.js.
-import { createViewer } from '@playcanvas/supersplat-viewer/viewer';
-import '@playcanvas/supersplat-viewer/viewer.css';
+// interactively in the scene. Bundled by esbuild into vendor/janis-room.js.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import './room.css';
-import { Asset, Color, Entity, Mesh, MeshInstance, StandardMaterial, Texture, Vec3, CULLFACE_NONE } from 'playcanvas';
 
 const CREATOR_ADDRESS = 'tz1gDzSR3djNf3fqZQ55Hp6BZUtvijoMfjU1';
 const FRAME_GAP = 0.016;
-const ART_GAP = 0.026;
+const ART_GAP = 0.04;
 
 const state = {
-    viewer: null, picker: null,
+    engine: null, ready: false,
     catalog: [], ownItems: [], isPreview: false, ownedLoading: false, byUid: new Map(),
     wallet: { tez: null, evm: null }, walletScript: null,
     adminConfig: { tezos: [], authed: false, writable: false }, isAdmin: false,
     access: 'idle', gateReason: '',
     rooms: null, gallery: null, galleryId: '',
-    placed: new Map(), slotEntities: new Map(), overlays: new Map(),
+    placed: new Map(), overlays: new Map(), artMeshes: new Map(), phMeshes: new Map(),
+    frameInst: null, artGroup: null, phGroup: null, planeGeo: null, clickTargets: [],
     cardUid: null, trayOpen: false, viewsOpen: false, galleriesOpen: false,
     edit: { active: false, selectedId: null, pendingMoveId: null, dirty: false, layoutBackup: null, savedJson: '' },
-    textures: new Map(), frameMat: null, placeholderMat: null, placeholderSelMat: null, quadMesh: null
+    textures: new Map(), placeholderMat: null, placeholderSelMat: null,
+    cam: { pos: new THREE.Vector3(15.3, 1.6, 0.35), yaw: 0, pitch: 0, fov: 75 }, mode: 'look',
+    keys: new Set(), shift: false, tween: null, raycaster: new THREE.Raycaster(), drag: null, lastFrame: 0,
+    slotMeta: new Map(), wallIndex: new Map(), ghost: null, ghostMats: null, dragWork: null, editDrag: null
 };
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const norm = (v) => { const l = Math.hypot(v[0], v[1], v[2]) || 1; return [v[0] / l, v[1] / l, v[2] / l]; };
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const galleryById = (id) => (state.rooms ? state.rooms.galleries.find((g) => g.id === id) : null) || null;
 const slotById = (id) => (state.gallery ? state.gallery.slots.find((s) => s.id === id) : null);
 const freeSlots = () => (state.gallery ? state.gallery.slots.filter((s) => !state.placed.has(s.id)) : []);
 const nextFreeSlot = () => freeSlots()[0] || null;
+const isReady = () => !!(state.engine && state.ready);
+const slotPlaceholderSize = (slot) => ({ w: Math.max(0.25, slot.w * 0.84), h: Math.max(0.25, slot.h * 0.84) });
+const fitArtwork = (aspect, slot) => { let w = slot.w, h = w / aspect; if (h > slot.h) { h = slot.h; w = h * aspect; } return { w, h }; };
+const isTyping = () => { const t = document.activeElement; return !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)); };
 
-// ------------------------------------------------------------------ viewer
-function viewerSettings(g) {
-    const annotations = (g.views || []).map((v) => ({
-        position: v.pivot || v.target, title: v.name, text: v.name,
-        camera: { initial: { position: v.position, target: v.target, fov: v.fov } }
-    }));
-    return {
-        version: 2, tonemapping: 'none', highPrecisionRendering: false,
-        background: { color: [0, 0, 0] },
-        postEffectSettings: {
-            sharpness: { enabled: false, amount: 0 }, bloom: { enabled: false, intensity: 0.1, blurLevel: 2 },
-            grading: { enabled: false, brightness: 1, contrast: 1, saturation: 1, tint: [1, 1, 1] },
-            vignette: { enabled: false, intensity: 0.5, inner: 0.3, outer: 0.75, curvature: 1 },
-            fringing: { enabled: false, intensity: 0.5 }
-        },
-        animTracks: [],
-        cameras: [{ initial: { position: g.initial.position, target: g.initial.target, fov: g.initial.fov } }],
-        annotations, startMode: 'default'
+// ------------------------------------------------------------------ valid wall space (from gallery.walls)
+function getWalls() { return (state.gallery && Array.isArray(state.gallery.walls)) ? state.gallery.walls : []; }
+function wallLength(w) {
+    if (w.type === 'arc') return w.r * (w.a1 - w.a0) * Math.PI / 180;
+    return Math.hypot(w.b[0] - w.a[0], w.b[1] - w.a[1]) || 1;
+}
+function wallPointAt(w, t, y) {
+    if (w.type === 'arc') {
+        const a = w.a0 * Math.PI / 180 + t / w.r;
+        const ca = Math.cos(a), sa = Math.sin(a);
+        return { pos: [w.c[0] + w.r * ca, y, w.c[1] + w.r * sa], normal: [-ca, 0, -sa] };
+    }
+    const dx = w.b[0] - w.a[0], dz = w.b[1] - w.a[1];
+    const L = Math.hypot(dx, dz) || 1;
+    return { pos: [w.a[0] + dx / L * t, y, w.a[1] + dz / L * t], normal: [w.n[0], 0, w.n[1]] };
+}
+function wallMatch(slot) {
+    const p = slot.pos, n = slot.normal;
+    let best = null;
+    for (const w of getWalls()) {
+        let t, perp, nx, nz;
+        if (w.type === 'line') {
+            const dx = w.b[0] - w.a[0], dz = w.b[1] - w.a[1], L = Math.hypot(dx, dz) || 1;
+            const px = p[0] - w.a[0], pz = p[2] - w.a[1];
+            perp = Math.abs(px * w.n[0] + pz * w.n[1]);
+            if (perp > 0.3) continue;
+            t = (px * dx + pz * dz) / L;
+            if (t < -0.8 || t > L + 0.8) continue;
+            nx = w.n[0]; nz = w.n[1];
+        } else {
+            const dx = p[0] - w.c[0], dz = p[2] - w.c[1], rr = Math.hypot(dx, dz) || 1e-6;
+            perp = Math.abs(rr - w.r);
+            if (perp > 0.35) continue;
+            let rel = (Math.atan2(dz, dx) * 180 / Math.PI - w.a0) % 360;
+            if (rel < 0) rel += 360;
+            const span = w.a1 - w.a0;
+            if (rel > span + 4) { if (rel < 360 - 4) continue; rel = 0; }
+            t = rel * Math.PI / 180 * w.r;
+            nx = -dx / rr; nz = -dz / rr;
+        }
+        const dot = n[0] * nx + n[2] * nz;
+        if (dot < 0.7) continue;
+        const score = perp + (1 - dot) * 1.2;
+        if (!best || score < best.score) best = { wall: w, t: clamp(t, 0, wallLength(w)), score };
+    }
+    return best;
+}
+function wallIndexBuild() {
+    state.slotMeta = new Map();
+    state.wallIndex = new Map();
+    for (const w of getWalls()) state.wallIndex.set(w.id, []);
+    if (!state.gallery) return;
+    for (const slot of state.gallery.slots) {
+        const m = wallMatch(slot);
+        if (!m) continue;
+        const entry = { slot, wall: m.wall, t: m.t, y: slot.pos[1], w: slot.w, h: slot.h };
+        if (!state.wallIndex.has(m.wall.id)) state.wallIndex.set(m.wall.id, []);
+        state.wallIndex.get(m.wall.id).push(entry);
+        state.slotMeta.set(slot.id, entry);
+    }
+}
+function overlapsOnWall(wallId, t, y, w, h, ignoreId, margin = 0.06) {
+    const list = state.wallIndex.get(wallId) || [];
+    for (const e of list) {
+        if (ignoreId && e.slot.id === ignoreId) continue;
+        if (Math.abs(e.t - t) < (e.w + w) / 2 + margin && Math.abs(e.y - y) < (e.h + h) / 2 + margin) return true;
+    }
+    return false;
+}
+function findNearestSlotOnWall(wallId, t, y, maxDist, freeOnly) {
+    const list = state.wallIndex.get(wallId) || [];
+    let best = null;
+    for (const e of list) {
+        if (freeOnly && state.placed.has(e.slot.id)) continue;
+        const d = Math.hypot(e.t - t, (e.y - y) * 1.1);
+        if (d <= maxDist && (!best || d < best.d)) best = { slot: e.slot, d, entry: e };
+    }
+    return best ? best.slot : null;
+}
+function snapRayToWalls(ray) {
+    if (!ray) return null;
+    const o = ray.o, d = ray.d;
+    let best = null;
+    for (const w of getWalls()) {
+        if (w.type === 'line') {
+            const denom = d[0] * w.n[0] + d[2] * w.n[1];
+            if (Math.abs(denom) < 1e-4) continue;
+            const s = ((w.a[0] - o[0]) * w.n[0] + (w.a[1] - o[2]) * w.n[1]) / denom;
+            if (s < 0.2 || s > 90) continue;
+            const px = o[0] + d[0] * s, pz = o[2] + d[2] * s, py = o[1] + d[1] * s;
+            const dx = w.b[0] - w.a[0], dz = w.b[1] - w.a[1], L = Math.hypot(dx, dz) || 1;
+            const t = ((px - w.a[0]) * dx + (pz - w.a[1]) * dz) / L;
+            if (t < 0 || t > L) continue;
+            if (!best || s < best.rayDist) best = { wall: w, rayDist: s, t, y: py, pos: [px, py, pz], normal: [w.n[0], 0, w.n[1]] };
+        } else {
+            const ox = o[0] - w.c[0], oz = o[2] - w.c[1];
+            const A = d[0] * d[0] + d[2] * d[2];
+            if (A < 1e-8) continue;
+            const B = 2 * (ox * d[0] + oz * d[2]);
+            const C = ox * ox + oz * oz - w.r * w.r;
+            const disc = B * B - 4 * A * C;
+            if (disc < 0) continue;
+            const sq = Math.sqrt(disc);
+            for (const s of [(-B - sq) / (2 * A), (-B + sq) / (2 * A)]) {
+                if (s < 0.2 || s > 80) continue;
+                const px = o[0] + d[0] * s, pz = o[2] + d[2] * s, py = o[1] + d[1] * s;
+                let rel = (Math.atan2(pz - w.c[1], px - w.c[0]) * 180 / Math.PI - w.a0) % 360;
+                if (rel < 0) rel += 360;
+                if (rel > (w.a1 - w.a0) + 1.5) continue;
+                const rr = Math.hypot(px - w.c[0], pz - w.c[1]) || w.r;
+                const nx = -(px - w.c[0]) / rr, nz = -(pz - w.c[1]) / rr;
+                if (!best || s < best.rayDist) best = { wall: w, rayDist: s, t: rel * Math.PI / 180 * w.r, y: py, pos: [px, py, pz], normal: [nx, 0, nz] };
+                break;
+            }
+        }
+    }
+    return best;
+}
+function clampSnap(hit, w, h) {
+    if (!hit) return null;
+    const wall = hit.wall, L = wallLength(wall);
+    const pad = wall.pad || 0;
+    const tLo = pad + w / 2, tHi = L - pad - w / 2;
+    if (tHi < tLo - 1e-3) return null;
+    const yLo = wall.y0 + h / 2, yHi = wall.y1 - h / 2;
+    if (yHi < yLo - 1e-3) return null;
+    const t = clamp(hit.t, tLo, tHi);
+    const y = clamp(hit.y, yLo, yHi);
+    const pn = wallPointAt(wall, t, y);
+    return { wall, t, y, pos: pn.pos, normal: pn.normal };
+}
+function findFreeSpotOnWall(wall, t, y, w, h, ignoreId, maxNudge = 2.4) {
+    if (!wall) return null;
+    const L = wallLength(wall), pad = wall.pad || 0;
+    const tLo = pad + w / 2, tHi = L - pad - w / 2;
+    const yLo = wall.y0 + h / 2, yHi = wall.y1 - h / 2;
+    if (tHi < tLo - 1e-3 || yHi < yLo - 1e-3) return null;
+    const apply = (tt, yy) => { const pn = wallPointAt(wall, tt, yy); return { wall, t: tt, y: yy, pos: pn.pos, normal: pn.normal }; };
+    const bt = clamp(t, tLo, tHi), by = clamp(y, yLo, yHi);
+    if (!overlapsOnWall(wall.id, bt, by, w, h, ignoreId)) return apply(bt, by);
+    for (let step = 0.05; step <= maxNudge; step += 0.05) {
+        for (const sign of [1, -1]) {
+            const tt = bt + sign * step;
+            if (tt < tLo || tt > tHi) continue;
+            if (!overlapsOnWall(wall.id, tt, by, w, h, ignoreId)) return apply(tt, by);
+        }
+    }
+    for (let dy = 0.12; dy <= 1.1; dy += 0.12) {
+        for (const sy of [1, -1]) {
+            const yy = by + sy * dy;
+            if (yy < yLo || yy > yHi) continue;
+            for (let step = 0; step <= maxNudge; step += 0.05) {
+                for (const sign of [1, -1]) {
+                    const tt = clamp(bt + sign * step, tLo, tHi);
+                    if (!overlapsOnWall(wall.id, tt, yy, w, h, ignoreId)) return apply(tt, yy);
+                }
+            }
+        }
+    }
+    return null;
+}
+function snapPointToNetwork(pos, w, h, ignoreId) {
+    let best = null;
+    for (const wall of getWalls()) {
+        if (wall.type === 'line') {
+            const dx = wall.b[0] - wall.a[0], dz = wall.b[1] - wall.a[1], L = Math.hypot(dx, dz) || 1;
+            const px = pos[0] - wall.a[0], pz = pos[2] - wall.a[1];
+            const d = Math.abs(px * wall.n[0] + pz * wall.n[1]);
+            const t = px * dx / L + pz * dz / L;
+            if (t < -1.0 || t > L + 1.0) continue;
+            if (!best || d < best.d) best = { wall, t, y: pos[1], d };
+        } else {
+            const dx = pos[0] - wall.c[0], dz = pos[2] - wall.c[1], rr = Math.hypot(dx, dz);
+            const d = Math.abs(rr - wall.r);
+            if (d > 1.5) continue;
+            let rel = (Math.atan2(dz, dx) * 180 / Math.PI - wall.a0) % 360;
+            if (rel < 0) rel += 360;
+            if (rel > (wall.a1 - wall.a0) + 3) continue;
+            if (!best || d < best.d) best = { wall, t: rel * Math.PI / 180 * wall.r, y: pos[1], d };
+        }
+    }
+    if (!best) return null;
+    return findFreeSpotOnWall(best.wall, best.t, best.y, w, h, ignoreId, 4.0);
+}
+const r3n = (x) => Math.round(x * 1000) / 1000;
+const r5n = (x) => Math.round(x * 100000) / 100000;
+function itemAspect(item) { return (item && item.image && item.image.width && item.image.height) ? item.image.width / item.image.height : 1.4; }
+
+// ------------------------------------------------------------------ veil
+function showVeil(pct) {
+    const v = $('#veil');
+    if (v) { v.hidden = false; v.classList.remove('done'); }
+    showVeilPct(pct == null ? 0 : pct);
+}
+function showVeilPct(pct) {
+    const el = $('#veil-pct');
+    if (el) el.textContent = Math.max(0, Math.min(100, Math.round(pct))) + '%';
+}
+function hideVeil() {
+    const v = $('#veil'); if (!v) return;
+    showVeilPct(100);
+    v.classList.add('done');
+    setTimeout(() => { v.hidden = true; }, 650);
+}
+
+// ------------------------------------------------------------------ three.js engine
+function forwardVec() {
+    const { yaw, pitch } = state.cam;
+    return new THREE.Vector3(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+}
+function clampCamPos() {
+    const p = state.cam.pos;
+    p.x = clamp(p.x, -17.15, 33.15);
+    p.z = clamp(p.z, -12.15, 12.15);
+    p.y = clamp(p.y, 0.45, 3.3);
+}
+function applyCamera() {
+    const e = state.engine; if (!e) return;
+    e.camera.position.copy(state.cam.pos);
+    e.camera.rotation.set(state.cam.pitch, state.cam.yaw, 0);
+    if (Math.abs(e.camera.fov - state.cam.fov) > 1e-3) { e.camera.fov = state.cam.fov; e.camera.updateProjectionMatrix(); }
+}
+function setCameraFromView(v) {
+    if (!v) return;
+    const pos = v.position || [15.3, 1.6, 0.3];
+    const target = v.target || [9.8, 1.42, 0];
+    const dx = target[0] - pos[0], dy = target[1] - pos[1], dz = target[2] - pos[2];
+    const len = Math.hypot(dx, dy, dz) || 1;
+    state.cam.pos.set(pos[0], pos[1], pos[2]);
+    state.cam.yaw = Math.atan2(-dx, -dz);
+    state.cam.pitch = Math.asin(clamp(dy / len, -1, 1));
+    state.cam.fov = (v.fov || 75);
+    state.tween = null;
+    applyCamera();
+}
+function flyToView(v) {
+    if (!v || !isReady()) return;
+    const dpos = new THREE.Vector3(v.position[0], v.position[1], v.position[2]);
+    const dx = v.target[0] - dpos.x, dy = v.target[1] - dpos.y, dz = v.target[2] - dpos.z;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    const toYaw = Math.atan2(-dx, -dz), toPitch = Math.asin(clamp(dy / len, -1, 1));
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) { setCameraFromView(v); return; }
+    let dyaw = toYaw - state.cam.yaw;
+    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+    state.tween = {
+        t0: performance.now(), dur: 620,
+        from: { pos: state.cam.pos.clone(), yaw: state.cam.yaw, pitch: state.cam.pitch, fov: state.cam.fov },
+        to: { pos: dpos, yaw: state.cam.yaw + dyaw, pitch: toPitch, fov: v.fov || 75 }
     };
+}
+function resizeEngine() {
+    const e = state.engine; if (!e) return;
+    const room = $('#room');
+    const w = (room && room.clientWidth) || innerWidth, h = (room && room.clientHeight) || innerHeight;
+    e.renderer.setSize(w, h, false);
+    e.camera.aspect = w / h;
+    e.camera.updateProjectionMatrix();
+}
+function tick(now) {
+    const e = state.engine; if (!e) return;
+    const dt = Math.min(0.05, (now - (state.lastFrame || now)) / 1000 || 0.016);
+    state.lastFrame = now;
+    if (state.mode === 'walk' && state.keys.size) {
+        let f = 0, r = 0;
+        if (state.keys.has('w') || state.keys.has('arrowup')) f += 1;
+        if (state.keys.has('s') || state.keys.has('arrowdown')) f -= 1;
+        if (state.keys.has('d') || state.keys.has('arrowright')) r += 1;
+        if (state.keys.has('a') || state.keys.has('arrowleft')) r -= 1;
+        if (f || r) {
+            const ln = Math.hypot(f, r) || 1;
+            const sp = (state.shift ? 4.8 : 2.5) * dt / ln;
+            const yaw = state.cam.yaw;
+            const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+            const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+            state.cam.pos.x += (fx * f + rx * r) * sp;
+            state.cam.pos.z += (fz * f + rz * r) * sp;
+            clampCamPos();
+        }
+        state.cam.pos.y = 1.62;
+    }
+    if (state.tween) {
+        const tw = state.tween;
+        const u = clamp((now - tw.t0) / tw.dur, 0, 1);
+        const k = u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
+        state.cam.pos.lerpVectors(tw.from.pos, tw.to.pos, k);
+        state.cam.yaw = tw.from.yaw + (tw.to.yaw - tw.from.yaw) * k;
+        state.cam.pitch = tw.from.pitch + (tw.to.pitch - tw.from.pitch) * k;
+        state.cam.fov = tw.from.fov + (tw.to.fov - tw.from.fov) * k;
+        if (u >= 1) state.tween = null;
+    }
+    if (state.dragWork && state.dragWork.moved && state.dragWork.needUpdate) { state.dragWork.needUpdate = false; updateTrayDrag(); }
+    if (state.editDrag && state.editDrag.moved && state.editDrag.needUpdate) { state.editDrag.needUpdate = false; updateEditDrag(); }
+    applyCamera();
+    e.renderer.render(e.scene, e.camera);
+    e.raf = requestAnimationFrame(tick);
+}
+
+// annex procedural textures (world-space box UVs, unlit to match the baked Sketchfab rooms)
+function makeCanvas(w, h, fn) {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d'); fn(g, w, h); return c;
+}
+function canvasTex(canvas, repeat) {
+    const t = new THREE.CanvasTexture(canvas);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = 4;
+    t.needsUpdate = true;
+    return t;
+}
+function addNoise(g, w, h, alpha, seed) {
+    let s = seed || 1;
+    const rnd = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+    for (let i = 0; i < w * h * 0.05; i++) {
+        const v = rnd() < 0.5 ? 0 : 255;
+        g.fillStyle = 'rgba(' + v + ',' + v + ',' + v + ',' + (alpha * rnd()).toFixed(3) + ')';
+        g.fillRect(Math.floor(rnd() * w), Math.floor(rnd() * h), 1, 1);
+    }
+}
+function buildAnnexTextures() {
+    const wallC = makeCanvas(512, 512, (g, w, h) => {
+        const gr = g.createLinearGradient(0, 0, 0, h);
+        gr.addColorStop(0, '#e0dace'); gr.addColorStop(0.35, '#d9d3c6');
+        gr.addColorStop(0.8, '#d2ccbf'); gr.addColorStop(1, '#c9c2b5');
+        g.fillStyle = gr; g.fillRect(0, 0, w, h);
+        addNoise(g, w, h, 0.035, 7);
+    });
+    const floorC = makeCanvas(512, 512, (g, w, h) => {
+        g.fillStyle = '#352822'; g.fillRect(0, 0, w, h);
+        let s = 13; const rnd = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
+        const planks = 5, ph = h / planks;
+        for (let i = 0; i < planks; i++) {
+            const shade = 42 + Math.floor(rnd() * 16);
+            g.fillStyle = 'rgb(' + (shade + 5) + ',' + (shade - 5) + ',' + (shade - 10) + ')';
+            g.fillRect(0, i * ph, w, ph);
+            for (let k = 0; k < 30; k++) {
+                g.strokeStyle = 'rgba(' + (shade - 18) + ',' + (shade - 22) + ',' + (shade - 24) + ',' + (0.12 + rnd() * 0.16).toFixed(2) + ')';
+                g.lineWidth = 0.6 + rnd();
+                const y0 = i * ph + rnd() * ph;
+                g.beginPath(); g.moveTo(0, y0);
+                g.bezierCurveTo(w * 0.33, y0 + (rnd() - 0.5) * 6, w * 0.66, y0 + (rnd() - 0.5) * 6, w, y0 + (rnd() - 0.5) * 4);
+                g.stroke();
+            }
+            g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(0, i * ph, w, 2);
+        }
+        // plank end seams
+        for (let i = 0; i < planks; i++) {
+            for (let k = 0; k < 3; k++) {
+                const x = (0.15 + 0.3 * k + rnd() * 0.12) * w;
+                g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(x, i * ph, 2, ph);
+            }
+        }
+        addNoise(g, w, h, 0.05, 29);
+    });
+    const ceilC = makeCanvas(256, 256, (g, w, h) => {
+        g.fillStyle = '#e9e5dc'; g.fillRect(0, 0, w, h);
+        addNoise(g, w, h, 0.025, 31);
+    });
+    return { wall: canvasTex(wallC), floor: canvasTex(floorC), ceiling: canvasTex(ceilC) };
+}
+function buildAnnexMaterials(root) {
+    const tex = buildAnnexTextures();
+    const mats = {
+        annex_wall: new THREE.MeshBasicMaterial({ map: tex.wall, side: THREE.DoubleSide }),
+        annex_floor: new THREE.MeshBasicMaterial({ map: tex.floor, side: THREE.DoubleSide }),
+        annex_ceiling: new THREE.MeshBasicMaterial({ map: tex.ceiling, side: THREE.DoubleSide }),
+        annex_trim: new THREE.MeshBasicMaterial({ color: 0x1b1512, side: THREE.DoubleSide }),
+        annex_light: new THREE.MeshBasicMaterial({ color: 0xfff4dc, side: THREE.DoubleSide })
+    };
+    root.updateMatrixWorld(true);
+    const v = new THREE.Vector3(), nrm = new THREE.Vector3();
+    const normalMat = new THREE.Matrix3();
+    root.traverse((o) => {
+        if (!o.isMesh) return;
+        const name = (o.material && o.material.name) || '';
+        o.material = mats[name] || new THREE.MeshBasicMaterial({ color: 0x999999, side: THREE.DoubleSide });
+        const geo = o.geometry;
+        if (!geo || !geo.attributes.position || geo.attributes.uv) return;
+        const pos = geo.attributes.position, nor = geo.attributes.normal;
+        const uv = new Float32Array(pos.count * 2);
+        normalMat.getNormalMatrix(o.matrixWorld);
+        for (let i = 0; i < pos.count; i++) {
+            v.fromBufferAttribute(pos, i).applyMatrix4(o.matrixWorld);
+            let u, vv;
+            if (nor) {
+                nrm.fromBufferAttribute(nor, i).applyMatrix3(normalMat).normalize();
+            } else nrm.set(0, 0, 1);
+            if (Math.abs(nrm.y) > 0.7) { u = v.x / 1.6; vv = v.z / 1.6; }
+            else if (Math.abs(nrm.x) > Math.abs(nrm.z)) { u = v.z / 1.8; vv = v.y / 3.0; }
+            else { u = v.x / 1.8; vv = v.y / 3.0; }
+            uv[i * 2] = u; uv[i * 2 + 1] = vv;
+        }
+        geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+        geo.attributes.uv.needsUpdate = true;
+    });
 }
 
 function destroyViewer() {
-    if (state.viewer) { try { state.viewer.destroy(); } catch (e) { /* ignore */ } }
-    state.viewer = null; state.picker = null;
-    for (const se of state.slotEntities.values()) {
-        try { se.group && se.group.destroy(); se.placeholder && se.placeholder.destroy(); } catch (e) { /* ignore */ }
+    const e = state.engine;
+    if (e) {
+        try { cancelAnimationFrame(e.raf); } catch (err) { /* ignore */ }
+        try { e.renderer.dispose(); } catch (err) { /* ignore */ }
+        try { if (e.canvas && e.canvas.parentNode) e.canvas.parentNode.removeChild(e.canvas); } catch (err) { /* ignore */ }
     }
-    state.slotEntities.clear(); state.placed.clear(); state.overlays.clear();
-    state.textures = new Map(); state.quadMesh = null; state.frameMat = null;
+    state.engine = null; state.ready = false;
+    state.placed.clear(); state.overlays.clear(); state.artMeshes.clear(); state.phMeshes.clear();
+    state.frameInst = null; state.artGroup = null; state.phGroup = null; state.clickTargets = [];
+    state.textures = new Map();
     state.placeholderMat = null; state.placeholderSelMat = null;
-    const room = $('#room');
-    if (room) room.innerHTML = '';
+    state.ghost = null; state.ghostMats = null; state.dragWork = null; state.editDrag = null;
+    state.slotMeta = new Map(); state.wallIndex = new Map();
+    const room = $('#room'); if (room) room.innerHTML = '';
+    state.lastFrame = 0;
 }
 
 async function bootViewer() {
     const g = state.gallery;
-    if (!g) return;
+    if (!g) return false;
     destroyViewer();
-    let viewer;
+    showVeil(0);
+    const sc = g.scene || {};
+    if (!sc.modelUrl) throw new Error('This gallery has no mesh scene configured');
+    const room = $('#room');
+    const canvas = document.createElement('canvas');
+    canvas.className = 'room-canvas';
+    room.appendChild(canvas);
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.NoToneMapping;
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0c0b0a);
+    scene.add(new THREE.AmbientLight(0xffffff, 2.0));
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x555555, 1.0));
+    const camera = new THREE.PerspectiveCamera(g.initial.fov || 75, 1, 0.05, 260);
+    camera.rotation.order = 'YXZ';
+    const engine = { renderer, scene, camera, canvas, base: null, annex: null, raf: 0 };
+    state.engine = engine;
+    resizeEngine();
+    const urls = [sc.modelUrl];
+    if (sc.annexUrl) urls.push(sc.annexUrl);
+    const prog = urls.map(() => 0);
+    const reportPct = () => showVeilPct(97 * prog.reduce((a, b) => a + b, 0) / urls.length);
+    const loadOne = (url, idx) => new Promise((resolve, reject) => {
+        const loader = new GLTFLoader();
+        loader.load(url, resolve, (xhr) => {
+            if (xhr && xhr.total) { prog[idx] = clamp(xhr.loaded / xhr.total, 0, 1); reportPct(); }
+            else if (xhr && xhr.loaded) { prog[idx] = Math.max(prog[idx], 0.25); reportPct(); }
+        }, reject);
+    });
+    let loaded;
     try {
-        viewer = await createViewer({
-            container: $('#room'), settings: viewerSettings(g), contentUrl: g.scene.contentUrl,
-            posterUrl: g.scene.posterUrl, collisionUrl: g.scene.collisionUrl || undefined,
-            renderer: 'webgl', ui: false, noanim: true, budget: g.scene.budget || 2,
-            zstdDecoderUrl: '/vendor/zstd-decoder.wasm', gsafDecoderUrl: '/vendor/gsaf-decoder.wasm'
-        });
+        loaded = await Promise.all(urls.map((u, i) => loadOne(u, i)));
     } catch (err) {
-        console.error('viewer failed', err); showToast('Could not load this gallery'); return;
+        destroyViewer();
+        throw new Error((err && err.message) || 'Could not load the gallery model');
     }
-    if (state.gallery !== g) { try { viewer.destroy(); } catch (e) { /* ignore */ } return; }
-    state.viewer = viewer;
-    const pct = $('#veil-pct');
-    if (pct) pct.textContent = '0%';
-    viewer.events.on('progress:changed', (p) => { if (pct) pct.textContent = Math.max(0, Math.min(100, Math.round(p))) + '%'; });
-    viewer.events.on('picker:ready', (picker) => { state.picker = picker; });
-    const onLoaded = () => {
-        if (!viewer.state.loaded || state.viewer !== viewer) return;
-        try { viewer.state.animationPaused = true; viewer.state.cameraMode = 'orbit'; } catch (e) { /* ignore */ }
-        hideVeil(); initScene(); restoreWorks(); updateModeBtn(); updateBar();
-    };
-    viewer.events.on('loaded:changed', onLoaded);
-    viewer.events.on('cameraMode:changed', updateModeBtn);
-    if (viewer.state.loaded) onLoaded();
+    if (!state.engine) return false;
+    const base = loaded[0];
+    engine.base = base;
+    scene.add(base.scene);
+    base.scene.traverse((o) => {
+        if (!o.isMesh) return;
+        engine.baseMeshes = engine.baseMeshes || [];
+        engine.baseMeshes.push(o);
+        const m = o.material;
+        if (m) { m.side = THREE.DoubleSide; if (m.map) m.map.anisotropy = 4; }
+    });
+    if (loaded[1]) {
+        const annex = loaded[1];
+        engine.annex = annex;
+        buildAnnexMaterials(annex.scene);
+        scene.add(annex.scene);
+    }
+    state.clickTargets = [];
+    scene.traverse((o) => { if (o.isMesh && o !== state.frameInst) { if (!state.artGroup && !state.phGroup) state.clickTargets.push(o); } });
+    // rebuilding target list cleanly below
+    state.clickTargets = [];
+    if (base.scene) base.scene.traverse((o) => { if (o.isMesh) state.clickTargets.push(o); });
+    if (loaded[1] && loaded[1].scene) loaded[1].scene.traverse((o) => { if (o.isMesh) state.clickTargets.push(o); });
+
+    state.planeGeo = new THREE.PlaneGeometry(1, 1);
+    state.artGroup = new THREE.Group(); state.artGroup.name = 'artworks'; scene.add(state.artGroup);
+    const frameMat = new THREE.MeshBasicMaterial({ color: 0x171310 });
+    state.frameInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), frameMat, 820);
+    state.frameInst.frustumCulled = false; state.frameInst.count = 0; scene.add(state.frameInst);
+    setupPlaceholderMaterials();
+    state.phGroup = new THREE.Group(); state.phGroup.name = 'placeholders'; state.phGroup.visible = false; scene.add(state.phGroup);
+    syncSlotEntities();
+    setCameraFromView(g.initial);
+    state.ready = true;
+    showVeilPct(100);
+    hideVeil();
+    updateBar();
+    state.lastFrame = 0;
+    engine.raf = requestAnimationFrame(tick);
+    return true;
 }
 
-function showVeil() { const v = $('#veil'); if (v) { v.hidden = false; v.classList.remove('done'); } }
-function hideVeil() { const v = $('#veil'); if (!v) return; v.classList.add('done'); setTimeout(() => { v.hidden = true; }, 650); }
-
-// ------------------------------------------------------------------ playcanvas scene helpers
-function makeQuadMesh(app) {
-    if (state.quadMesh) return state.quadMesh;
-    const mesh = new Mesh(app.graphicsDevice);
-    mesh.setPositions(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]));
-    mesh.setNormals(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]));
-    mesh.setUvs(0, new Float32Array([0, 1, 1, 1, 1, 0, 0, 0]));
-    mesh.setIndices(new Uint16Array([0, 1, 2, 0, 2, 3]));
-    mesh.update();
-    state.quadMesh = mesh;
-    return mesh;
-}
-function solidMaterial(app, rgb, opts) {
-    const m = new StandardMaterial();
-    m.useLighting = false; m.diffuse = new Color(0, 0, 0);
-    m.emissive = new Color(rgb[0], rgb[1], rgb[2]); m.emissiveIntensity = 1; m.cull = CULLFACE_NONE;
-    if (opts && opts.opacity != null) { m.opacity = opts.opacity; m.blendType = 2; m.depthWrite = !!(opts && opts.depthWrite); }
-    m.update();
-    return m;
-}
-function imageMaterial(app, texture) {
-    const m = new StandardMaterial();
-    m.useLighting = false; m.diffuse = new Color(0, 0, 0);
-    m.emissive = new Color(1, 1, 1); m.emissiveMap = texture; m.emissiveIntensity = 1; m.cull = CULLFACE_NONE;
-    m.update();
-    return m;
-}
-function makeQuad(app, name) { const e = new Entity(name, app); e.addComponent('render'); return e; }
-function setQuadTransform(e, center, normal, width, height, gap) {
-    const yaw = Math.atan2(normal[0], normal[2]) * 180 / Math.PI;
-    e.setPosition(center[0] + normal[0] * gap, center[1] + normal[1] * gap, center[2] + normal[2] * gap);
-    e.setEulerAngles(0, yaw, 0);
-    e.setLocalScale(width, height, 1);
-}
-function placeholderTexture(app, selected) {
+// ------------------------------------------------------------------ placeholders
+function placeholderTexture(selected) {
     const c = document.createElement('canvas'); c.width = 512; c.height = 512;
     const g = c.getContext('2d'); g.clearRect(0, 0, 512, 512);
     g.strokeStyle = selected ? 'rgba(216,255,61,0.95)' : 'rgba(255,255,255,0.85)';
@@ -142,128 +550,142 @@ function placeholderTexture(app, selected) {
     if (selected) { g.moveTo(256, 200); g.lineTo(256, 312); g.moveTo(200, 256); g.lineTo(312, 256); }
     else { g.moveTo(256, 212); g.lineTo(256, 300); g.moveTo(212, 256); g.lineTo(300, 256); }
     g.stroke();
-    const tex = new Texture(app.graphicsDevice, { width: 512, height: 512, name: 'placeholder' });
-    tex.setSource(c); tex.addressU = 0; tex.addressV = 0; tex.minFilter = 5; tex.magFilter = 1;
-    return tex;
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
 }
-function getTexture(url) {
-    if (state.textures.has(url)) return state.textures.get(url);
-    const app = state.viewer.app;
-    const asset = new Asset(url, 'texture', { url });
-    const p = new Promise((resolve, reject) => {
-        asset.on('load', () => { const tex = asset.resource; tex.addressU = 0; tex.addressV = 0; tex.anisotropy = 4; resolve(tex); });
-        asset.on('error', reject);
-        app.assets.add(asset); app.assets.load(asset);
-    });
-    state.textures.set(url, p);
-    return p;
+function setupPlaceholderMaterials() {
+    const mk = (sel) => new THREE.MeshBasicMaterial({ map: placeholderTexture(sel), transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide });
+    state.placeholderMat = mk(false);
+    state.placeholderSelMat = mk(true);
 }
-function initScene() {
-    const app = state.viewer.app;
-    state.frameMat = solidMaterial(app, [0.035, 0.032, 0.03]);
-    const mkPh = (tex) => {
-        const m = solidMaterial(app, [1, 1, 1], { opacity: 0.6, depthWrite: false });
-        m.emissiveMap = tex; m.blendType = 2; m.depthWrite = false; m.update();
-        return m;
-    };
-    state.placeholderMat = mkPh(placeholderTexture(app, false));
-    state.placeholderSelMat = mkPh(placeholderTexture(app, true));
-    syncSlotEntities();
-    renderTray();
+function orientToNormal(obj, pos, normal) {
+    obj.position.set(pos[0] + normal[0] * 0.001, pos[1], pos[2] + normal[2] * 0.001);
+    obj.lookAt(pos[0] + normal[0] * 10, pos[1], pos[2] + normal[2] * 10);
 }
-const slotPlaceholderSize = (slot) => ({ w: Math.max(0.25, slot.w * 0.84), h: Math.max(0.25, slot.h * 0.84) });
-function createSlotEntity(slot) {
-    const app = state.viewer.app;
-    const mesh = makeQuadMesh(app);
-    const group = new Entity('slot-' + slot.id, app);
-    app.root.addChild(group);
-    const ph = makeQuad(app, 'ph-' + slot.id);
-    ph.render.meshInstances = [new MeshInstance(mesh, state.placeholderMat, ph)];
-    app.root.addChild(ph);
-    const se = { group, placeholder: ph, mesh };
-    state.slotEntities.set(slot.id, se);
-    updateSlotEntityTransform(slot, se);
-    return se;
-}
-function updateSlotEntityTransform(slot, se) {
+function createSlotPlaceholder(slot) {
     const sz = slotPlaceholderSize(slot);
-    setQuadTransform(se.placeholder, slot.pos, slot.normal, sz.w, sz.h, 0.018);
+    const mesh = new THREE.Mesh(state.planeGeo || (state.planeGeo = new THREE.PlaneGeometry(1, 1)), state.placeholderMat);
+    mesh.position.set(slot.pos[0] + slot.normal[0] * 0.018, slot.pos[1], slot.pos[2] + slot.normal[2] * 0.018);
+    mesh.lookAt(slot.pos[0] + slot.normal[0] * 10, slot.pos[1], slot.pos[2] + slot.normal[2] * 10);
+    mesh.scale.set(sz.w, sz.h, 1);
+    mesh.userData.slotId = slot.id;
+    state.phGroup.add(mesh);
+    state.phMeshes.set(slot.id, mesh);
+    return mesh;
+}
+function updateSlotPlaceholder(slot) {
+    let mesh = state.phMeshes.get(slot.id);
+    if (!mesh) { createSlotPlaceholder(slot); mesh = state.phMeshes.get(slot.id); }
+    const sz = slotPlaceholderSize(slot);
+    mesh.position.set(slot.pos[0] + slot.normal[0] * 0.018, slot.pos[1], slot.pos[2] + slot.normal[2] * 0.018);
+    mesh.lookAt(slot.pos[0] + slot.normal[0] * 10, slot.pos[1], slot.pos[2] + slot.normal[2] * 10);
+    mesh.scale.set(sz.w, sz.h, 1);
 }
 function syncSlotEntities() {
-    if (!state.gallery || !state.viewer) return;
+    if (!state.gallery || !state.engine || !state.phGroup) return;
     const valid = new Set(state.gallery.slots.map((s) => s.id));
-    for (const [id, se] of Array.from(state.slotEntities.entries())) {
+    for (const id of Array.from(state.phMeshes.keys())) {
         if (!valid.has(id)) {
-            try { se.group.destroy(); se.placeholder.destroy(); } catch (e) { /* ignore */ }
-            state.slotEntities.delete(id);
+            const m = state.phMeshes.get(id);
+            if (m && m.parent) m.parent.remove(m);
+            state.phMeshes.delete(id);
         }
     }
-    for (const slot of state.gallery.slots) {
-        const se = state.slotEntities.get(slot.id) || createSlotEntity(slot);
-        updateSlotEntityTransform(slot, se);
+    for (const slotId of Array.from(state.placed.keys())) {
+        if (!valid.has(slotId)) unhang(slotId, false);
     }
+    for (const slot of state.gallery.slots) {
+        if (state.phMeshes.has(slot.id)) updateSlotPlaceholder(slot); else createSlotPlaceholder(slot);
+    }
+    wallIndexBuild();
     refreshPlaceholders();
 }
 function refreshPlaceholders() {
     if (!state.gallery) return;
     const editing = state.edit.active;
-    for (const slot of state.gallery.slots) {
-        const se = state.slotEntities.get(slot.id);
-        if (!se) continue;
-        se.placeholder.enabled = editing ? true : !state.placed.has(slot.id);
-        const mat = editing && state.edit.selectedId === slot.id ? state.placeholderSelMat : state.placeholderMat;
-        se.placeholder.render.meshInstances[0].material = mat;
+    if (state.phGroup) state.phGroup.visible = editing;
+    for (const [id, mesh] of state.phMeshes) {
+        mesh.material = (editing && state.edit.selectedId === id) ? state.placeholderSelMat : state.placeholderMat;
     }
 }
-function fitArtwork(aspect, slot) {
-    let w = slot.w, h = w / aspect;
-    if (h > slot.h) { h = slot.h; w = h * aspect; }
-    return { w, h };
+function rebuildFrames() {
+    const inst = state.frameInst;
+    if (!inst || !state.gallery) return;
+    const dummy = new THREE.Object3D();
+    let i = 0;
+    for (const [slotId, uid] of state.placed.entries()) {
+        const slot = slotById(slotId); const item = state.byUid.get(uid);
+        if (!slot || !item) continue;
+        const aspect = (item.image && item.image.width && item.image.height) ? item.image.width / item.image.height : 1.4;
+        const size = fitArtwork(aspect, slot);
+        dummy.position.set(slot.pos[0] + slot.normal[0] * FRAME_GAP, slot.pos[1], slot.pos[2] + slot.normal[2] * FRAME_GAP);
+        dummy.lookAt(slot.pos[0] + slot.normal[0] * 10, slot.pos[1], slot.pos[2] + slot.normal[2] * 10);
+        dummy.scale.set(size.w + 0.075, size.h + 0.075, 0.028);
+        dummy.updateMatrix();
+        inst.setMatrixAt(i, dummy.matrix); i++;
+    }
+    inst.count = i;
+    inst.instanceMatrix.needsUpdate = true;
 }
 
-// ------------------------------------------------------------------ hanging works
+// ------------------------------------------------------------------ artworks
+function getTexture(url) {
+    if (state.textures.has(url)) return state.textures.get(url);
+    const p = new Promise((resolve, reject) => {
+        new THREE.TextureLoader().load(url, (tex) => {
+            tex.colorSpace = THREE.SRGBColorSpace;
+            tex.anisotropy = 4;
+            resolve(tex);
+        }, undefined, reject);
+    });
+    state.textures.set(url, p);
+    p.catch(() => state.textures.delete(url));
+    return p;
+}
 async function hang(slotId, uid) {
     const slot = slotById(slotId), item = state.byUid.get(uid);
-    if (!slot || !item || !state.viewer) return;
+    if (!slot || !item || !isReady()) return;
     unhang(slotId, false);
-    const app = state.viewer.app;
-    const se = state.slotEntities.get(slotId) || createSlotEntity(slot);
     const aspect = (item.image && item.image.width && item.image.height) ? item.image.width / item.image.height : 1.4;
     const size = fitArtwork(aspect, slot);
-    const frame = makeQuad(app, 'frame-' + slotId);
-    frame.render.meshInstances = [new MeshInstance(se.mesh, state.frameMat, frame)];
-    setQuadTransform(frame, slot.pos, slot.normal, size.w + 0.075, size.h + 0.075, FRAME_GAP);
-    app.root.addChild(frame);
-    const art = makeQuad(app, 'art-' + slotId);
-    art.render.meshInstances = [new MeshInstance(se.mesh, solidMaterial(app, [0.07, 0.07, 0.07]), art)];
-    setQuadTransform(art, slot.pos, slot.normal, size.w, size.h, ART_GAP);
-    app.root.addChild(art);
-    se.frame = frame; se.art = art; se.uid = uid;
+    const mat = new THREE.MeshBasicMaterial({ color: 0x15110e, side: THREE.DoubleSide });
+    const art = new THREE.Mesh(state.planeGeo || (state.planeGeo = new THREE.PlaneGeometry(1, 1)), mat);
+    art.position.set(slot.pos[0] + slot.normal[0] * ART_GAP, slot.pos[1], slot.pos[2] + slot.normal[2] * ART_GAP);
+    art.lookAt(slot.pos[0] + slot.normal[0] * 10, slot.pos[1], slot.pos[2] + slot.normal[2] * 10);
+    art.scale.set(size.w, size.h, 1);
+    art.userData.slotId = slotId; art.userData.uid = uid;
+    state.artGroup.add(art);
+    state.artMeshes.set(slotId, art);
     state.placed.set(slotId, uid);
     state.overlays.set(slotId, { center: slot.pos, normal: slot.normal, w: size.w, h: size.h });
-    refreshPlaceholders(); renderTray(); saveLayout();
-    const url = item.image && (item.image.detail || item.image.thumb);
-    if (url) {
+    rebuildFrames(); refreshPlaceholders(); renderTray(); saveLayout();
+    const raw = item.image && (item.image.thumb || item.image.detail);
+    if (raw) {
+        const url = raw.startsWith('/') ? raw : '/' + raw;
         try {
             const tex = await getTexture(url);
-            if (state.placed.get(slotId) !== uid || !se.art) return;
-            se.art.render.meshInstances[0].material = imageMaterial(app, tex);
+            if (state.placed.get(slotId) !== uid) return;
+            const cur = state.artMeshes.get(slotId);
+            if (!cur || cur !== art) return;
+            mat.map = tex; mat.color.set(0xffffff); mat.needsUpdate = true;
         } catch (e) { /* keep dark panel */ }
     }
 }
 function unhang(slotId, save = true) {
-    const se = state.slotEntities.get(slotId);
-    if (!se || !state.placed.has(slotId)) return;
-    if (se.art) { try { se.art.destroy(); } catch (e) { /* ignore */ } se.art = null; }
-    if (se.frame) { try { se.frame.destroy(); } catch (e) { /* ignore */ } se.frame = null; }
-    se.uid = null;
+    if (!state.placed.has(slotId) && !state.artMeshes.has(slotId)) return;
+    const art = state.artMeshes.get(slotId);
+    if (art) {
+        if (art.parent) art.parent.remove(art);
+        if (art.material) { const m = art.material; m.map = null; m.dispose(); }
+        state.artMeshes.delete(slotId);
+    }
     state.placed.delete(slotId); state.overlays.delete(slotId);
-    refreshPlaceholders(); renderTray();
+    rebuildFrames(); refreshPlaceholders(); renderTray();
     if (state.cardUid && !Array.from(state.placed.values()).includes(state.cardUid)) closeCard();
     if (save) saveLayout();
 }
 function clearWorks(save = true) {
     for (const slotId of Array.from(state.placed.keys())) unhang(slotId, false);
+    rebuildFrames();
     if (save) saveLayout();
 }
 function nextUnhungItem() { const hung = new Set(state.placed.values()); return state.ownItems.find((it) => !hung.has(it.uid)) || null; }
@@ -283,7 +705,7 @@ function toggleItem(uid) {
     hang(slot.id, uid);
 }
 function restoreWorks() {
-    if (!state.gallery || !state.viewer) return;
+    if (!state.gallery || !isReady()) return;
     clearWorks(false);
     const key = layoutKey();
     let restored = false;
@@ -311,24 +733,160 @@ function restoreWorks() {
 
 // ------------------------------------------------------------------ picking
 function rayFromClick(cx, cy) {
-    const app = state.viewer && state.viewer.app;
-    if (!app) return null;
-    const canvas = app.graphicsDevice.canvas;
-    const rect = canvas.getBoundingClientRect();
+    const e = state.engine; if (!e || !state.ready) return null;
+    const rect = e.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
-    const camEnt = app.root.findByName('camera');
-    const cam = camEnt && camEnt.camera;
-    if (!cam) return null;
-    const px = cx - rect.left, py = cy - rect.top;
-    let near, far;
-    try {
-        near = cam.screenToWorld(px, py, cam.nearClip, undefined, rect.width, rect.height);
-        far = cam.screenToWorld(px, py, cam.farClip, undefined, rect.width, rect.height);
-    } catch (e) { return null; }
-    if (!near || !far) return null;
-    const dir = norm([far.x - near.x, far.y - near.y, far.z - near.z]);
-    const camP = camEnt.getPosition();
-    return { o: [near.x, near.y, near.z], d: dir, camP: [camP.x, camP.y, camP.z], rect };
+    const ndc = new THREE.Vector2(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+    state.raycaster.setFromCamera(ndc, e.camera);
+    const o = state.raycaster.ray.origin, d = state.raycaster.ray.direction;
+    return { o: [o.x, o.y, o.z], d: [d.x, d.y, d.z], camP: [state.cam.pos.x, state.cam.pos.y, state.cam.pos.z], rect };
+}
+// ------------------------------------------------------------------ drag ghost + tray / placeholder dragging
+function ghostTexture(color) {
+    const c = document.createElement('canvas'); c.width = 512; c.height = 512;
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, 512, 512);
+    g.fillStyle = color + '2e'; g.fillRect(10, 10, 492, 492);
+    g.strokeStyle = color; g.lineWidth = 12; g.setLineDash([28, 18]);
+    g.strokeRect(18, 18, 476, 476);
+    g.setLineDash([]); g.lineWidth = 8;
+    g.beginPath(); g.moveTo(256, 210); g.lineTo(256, 302); g.moveTo(210, 256); g.lineTo(302, 256); g.stroke();
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+function ensureGhost() {
+    if (state.ghost || !isReady()) return;
+    state.ghostMats = {
+        valid: new THREE.MeshBasicMaterial({ map: ghostTexture('#d8ff3d'), transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide }),
+        invalid: new THREE.MeshBasicMaterial({ map: ghostTexture('#ff3b5c'), transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide })
+    };
+    state.ghost = new THREE.Mesh(state.planeGeo || (state.planeGeo = new THREE.PlaneGeometry(1, 1)), state.ghostMats.valid);
+    state.ghost.visible = false; state.ghost.renderOrder = 6;
+    state.engine.scene.add(state.ghost);
+}
+function showGhost(pos, normal, w, h, valid) {
+    if (!isReady()) return;
+    ensureGhost();
+    if (!state.ghost) return;
+    state.ghost.visible = true;
+    state.ghost.material = valid ? state.ghostMats.valid : state.ghostMats.invalid;
+    state.ghost.position.set(pos[0] + normal[0] * 0.06, pos[1], pos[2] + normal[2] * 0.06);
+    state.ghost.lookAt(pos[0] + normal[0] * 10, pos[1], pos[2] + normal[2] * 10);
+    state.ghost.scale.set(w, h, 1);
+}
+function hideGhost() { if (state.ghost) state.ghost.visible = false; }
+
+function updateTrayDrag() {
+    const d = state.dragWork;
+    if (!d || !isReady()) return;
+    const ray = rayFromClick(d.px, d.py);
+    if (!ray) { hideGhost(); d.candidate = null; return; }
+    const hit = snapRayToWalls(ray);
+    if (!hit) { hideGhost(); d.candidate = null; return; }
+    const clamped = clampSnap(hit, 1.05, 0.8);
+    if (!clamped) { hideGhost(); d.candidate = null; return; }
+    const free = findNearestSlotOnWall(hit.wall.id, clamped.t, clamped.y, 2.8, true);
+    const aspect = itemAspect(d.item);
+    if (free) {
+        const size = fitArtwork(aspect, free);
+        showGhost(free.pos, free.normal, size.w, size.h, true);
+        d.candidate = { slotId: free.id, slot: free, size };
+        d.invalidReason = '';
+        return;
+    }
+    const size = fitArtwork(aspect, { w: 1.15, h: 0.9 });
+    const c2 = clampSnap(hit, size.w, size.h);
+    if (c2) showGhost(c2.pos, c2.normal, size.w, size.h, false); else hideGhost();
+    d.candidate = null;
+    d.invalidReason = 'No free spot on this wall';
+}
+function startTrayDrag(uid, e, btn) {
+    const item = state.byUid.get(uid);
+    if (!item || !isReady() || state.edit.active) { toggleItem(uid); return; }
+    e.preventDefault();
+    closeCard();
+    const d = { uid, item, btn, sx: e.clientX, sy: e.clientY, px: e.clientX, py: e.clientY, moved: false, candidate: null, needUpdate: false, invalidReason: '' };
+    state.dragWork = d;
+    btn.classList.add('pressing');
+    const move = (ev) => {
+        const cur = state.dragWork; if (!cur) return;
+        cur.px = ev.clientX; cur.py = ev.clientY;
+        if (!cur.moved && Math.hypot(ev.clientX - cur.sx, ev.clientY - cur.sy) > 6) {
+            cur.moved = true; btn.classList.add('dragging');
+            ensureGhost();
+            showToast('Drop on a wall to hang');
+        }
+        if (cur.moved) { cur.needUpdate = true; if (ev.cancelable) ev.preventDefault(); }
+    };
+    const cleanup = () => {
+        window.removeEventListener('pointermove', move, true);
+        window.removeEventListener('pointerup', up, true);
+        window.removeEventListener('pointercancel', cancel, true);
+    };
+    const up = (ev) => {
+        cleanup();
+        const cur = state.dragWork;
+        state.dragWork = null;
+        btn.classList.remove('pressing', 'dragging');
+        hideGhost();
+        if (!cur) return;
+        if (!cur.moved) { toggleItem(uid); return; }
+        if (cur.candidate && cur.candidate.slotId) {
+            hang(cur.candidate.slotId, uid);
+        } else {
+            showToast(cur.invalidReason || 'Drop a work on a gallery wall');
+        }
+    };
+    const cancel = () => {
+        cleanup();
+        const cur = state.dragWork;
+        state.dragWork = null;
+        btn.classList.remove('pressing', 'dragging');
+        hideGhost();
+        if (cur && cur.moved) updateTrayDragStateCleanup();
+    };
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', cancel, true);
+}
+function updateTrayDragStateCleanup() { /* no-op hook */ }
+
+function updateEditDrag() {
+    const ed = state.editDrag;
+    if (!ed || !isReady()) return;
+    const slot = slotById(ed.slotId);
+    if (!slot) return;
+    const ray = rayFromClick(ed.px, ed.py);
+    if (!ray) return;
+    const hit = snapRayToWalls(ray);
+    if (!hit) return;
+    const cand = findFreeSpotOnWall(hit.wall, hit.t, hit.y, slot.w, slot.h, slot.id, 2.4);
+    ed.cand = cand;
+    const mesh = state.phMeshes.get(slot.id);
+    if (mesh && cand) {
+        const sz = slotPlaceholderSize(slot);
+        mesh.position.set(cand.pos[0] + cand.normal[0] * 0.018, cand.pos[1], cand.pos[2] + cand.normal[2] * 0.018);
+        mesh.lookAt(cand.pos[0] + cand.normal[0] * 10, cand.pos[1], cand.pos[2] + cand.normal[2] * 10);
+        mesh.scale.set(sz.w, sz.h, 1);
+    }
+}
+function finishEditDrag() {
+    const ed = state.editDrag;
+    state.editDrag = null;
+    if (!ed) return;
+    const slot = slotById(ed.slotId);
+    if (!slot) return;
+    if (!ed.moved) { selectEditSlot(slot.id); return; }
+    if (ed.cand) {
+        slot.pos = ed.cand.pos.map(r3n);
+        slot.normal = [r5n(ed.cand.normal[0]), 0, r5n(ed.cand.normal[2])];
+        updateSlotPlaceholder(slot);
+        wallIndexBuild();
+        markEditDirty(); selectEditSlot(slot.id); renderEditPanel();
+        showToast('Placeholder moved');
+    } else {
+        updateSlotPlaceholder(slot);
+        showToast('No free wall space there — moved back');
+    }
 }
 
 function hitSlotAtRay(ray, onlyPlaced) {
@@ -339,7 +897,7 @@ function hitSlotAtRay(ray, onlyPlaced) {
         const placed = state.placed.has(slot.id);
         if (onlyPlaced && !placed) continue;
         const n = slot.normal;
-        const c = [slot.pos[0] + n[0] * 0.028, slot.pos[1], slot.pos[2] + n[2] * 0.028];
+        const c = [slot.pos[0] + n[0] * 0.03, slot.pos[1], slot.pos[2] + n[2] * 0.03];
         const denom = n[0] * d[0] + n[2] * d[2];
         if (Math.abs(denom) < 1e-5) continue;
         const t = ((c[0] - o[0]) * n[0] + (c[2] - o[2]) * n[2]) / denom;
@@ -351,105 +909,75 @@ function hitSlotAtRay(ray, onlyPlaced) {
         let hw, hh;
         if (placed) { const ov = state.overlays.get(slot.id); hw = ov.w / 2; hh = ov.h / 2; }
         else { const sz = slotPlaceholderSize(slot); hw = sz.w / 2; hh = sz.h / 2; }
-        if (Math.abs(lx) <= hw && Math.abs(ly) <= hh) {
-            if (!best || t < best.t) best = { slot, t };
-        }
+        if (Math.abs(lx) <= hw && Math.abs(ly) <= hh) { if (!best || t < best.t) best = { slot, t }; }
     }
     return best ? best.slot : null;
 }
-
-// ------------------------------------------------------------------ interaction
-function bindCanvasClicks() {
-    const getCanvas = () => state.viewer && state.viewer.app && state.viewer.app.graphicsDevice.canvas;
-    let down = null;
-    document.addEventListener('pointerdown', (e) => {
-        const c = getCanvas();
-        if (!c || e.target !== c || e.button !== 0 || document.pointerLockElement === c) { down = null; return; }
-        down = { x: e.clientX, y: e.clientY, t: performance.now() };
-    }, true);
-    document.addEventListener('pointerup', (e) => {
-        const c = getCanvas();
-        if (!down || !c || e.button !== 0 || document.pointerLockElement === c) { down = null; return; }
-        const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
-        const dt = performance.now() - down.t;
-        const wasClick = moved <= 6 && dt <= 650;
-        down = null;
-        if (!wasClick) return;
-        if (state.edit.active) {
-            if (e.target === c) { e.stopImmediatePropagation(); e.preventDefault(); handleEditClick(e.clientX, e.clientY); }
-            return;
-        }
-        if (e.target !== c) return;
-        const ray = rayFromClick(e.clientX, e.clientY);
-        const hitArt = hitSlotAtRay(ray, true);
-        if (hitArt && state.placed.has(hitArt.id)) { openCard(state.placed.get(hitArt.id)); return; }
-        const hitAny = hitSlotAtRay(ray, false);
-        if (hitAny && !state.placed.has(hitAny.id)) {
-            const item = nextUnhungItem();
-            if (item) hang(hitAny.id, item.uid); else showToast('No works left to hang');
-            return;
-        }
-        closeCard();
-        if (state.viewsOpen) toggleViews(false);
-        if (state.galleriesOpen) toggleGalleries(false);
-    }, true);
+function handleCanvasClick(cx, cy) {
+    if (!isReady()) return;
+    if (state.edit.active) { handleEditClick(cx, cy); return; }
+    const ray = rayFromClick(cx, cy);
+    if (!ray) return;
+    const ndc = new THREE.Vector2(((cx - ray.rect.left) / ray.rect.width) * 2 - 1, -((cy - ray.rect.top) / ray.rect.height) * 2 + 1);
+    state.raycaster.setFromCamera(ndc, state.engine.camera);
+    if (state.artGroup) {
+        const hits = state.raycaster.intersectObjects(state.artGroup.children, false);
+        if (hits.length && hits[0].object.userData.uid) { openCard(hits[0].object.userData.uid); return; }
+    }
+    closeCard();
+    if (state.viewsOpen) toggleViews(false);
+    if (state.galleriesOpen) toggleGalleries(false);
 }
 
 // ------------------------------------------------------------------ admin edit mode
 function newSlotId() {
     const used = new Set(state.gallery.slots.map((s) => s.id));
-    for (let i = 1; i < 500; i++) { const id = 'S' + i; if (!used.has(id)) return id; }
+    for (let i = 1; i < 9999; i++) { const id = 'S' + i; if (!used.has(id)) return id; }
     return 'S' + Date.now();
 }
-
 async function handleEditClick(cx, cy) {
-    if (!state.edit.active || !state.gallery) return;
+    if (!state.edit.active || !state.gallery || !isReady()) return;
     const ray = rayFromClick(cx, cy);
     if (!ray) return;
-    const hit = hitSlotAtRay(ray, false);
-    if (hit) { selectEditSlot(hit.id); return; }
-    if (!state.picker) { showToast('Scene is still loading'); return; }
-    const u = (cx - ray.rect.left) / ray.rect.width;
-    const v = (cy - ray.rect.top) / ray.rect.height;
-    if (u < 0 || u > 1 || v < 0 || v > 1) return;
-    let res = null;
-    try { res = await state.picker.pickSurface(u, v); } catch (e) { res = null; }
-    if (!state.edit.active) return;
-    if (!res) { showToast('Point at a wall to place a placeholder'); return; }
-    let nx = res.normal.x, nz = res.normal.z;
-    const ln = Math.hypot(nx, nz);
-    if (ln < 0.35) { showToast('That surface is too flat — point at a wall'); return; }
-    nx /= ln; nz /= ln;
-    const pos = [res.position.x, res.position.y, res.position.z];
-    const dist = Math.hypot(pos[0] - ray.camP[0], pos[1] - ray.camP[1], pos[2] - ray.camP[2]);
-    if (!(dist > 0.4) || dist > 150) { showToast('Point at a wall to place a placeholder'); return; }
-    if (nx * (ray.camP[0] - pos[0]) + nz * (ray.camP[2] - pos[2]) < 0) { nx = -nx; nz = -nz; }
-    const roundPos = pos.map((x) => Math.round(x * 1000) / 1000);
-    const normal = [Math.round(nx * 100000) / 100000, 0, Math.round(nz * 100000) / 100000];
+    const hit = snapRayToWalls(ray);
+    if (!hit) {
+        const slotHit = hitSlotAtRay(ray, false);
+        if (slotHit) { selectEditSlot(slotHit.id); return; }
+        showToast('Point at a wall to place a placeholder');
+        return;
+    }
+    const clamped = clampSnap(hit, 0.6, 0.6);
+    const near = clamped ? findNearestSlotOnWall(hit.wall.id, clamped.t, clamped.y, 0.62, false) : null;
+    if (near) { selectEditSlot(near.id); return; }
     if (state.edit.pendingMoveId) {
         const slot = slotById(state.edit.pendingMoveId);
         state.edit.pendingMoveId = null;
         if (slot) {
-            slot.pos = roundPos; slot.normal = normal;
-            const se = state.slotEntities.get(slot.id);
-            if (se) updateSlotEntityTransform(slot, se);
-            markEditDirty(); selectEditSlot(slot.id); renderEditPanel();
-            showToast('Placeholder moved');
+            const cand = findFreeSpotOnWall(hit.wall, hit.t, hit.y, slot.w, slot.h, slot.id, 2.6);
+            if (cand) {
+                slot.pos = cand.pos.map(r3n);
+                slot.normal = [r5n(cand.normal[0]), 0, r5n(cand.normal[2])];
+                updateSlotPlaceholder(slot); wallIndexBuild(); markEditDirty();
+                selectEditSlot(slot.id); renderEditPanel();
+                showToast('Placeholder moved');
+            } else { renderEditPanel(); showToast('No free wall space there'); }
         }
         return;
     }
-    // If the click lands on an existing placeholder's spot (double-click / drift), select it.
-    const near = state.gallery.slots.find((s) => Math.hypot(s.pos[0] - roundPos[0], s.pos[2] - roundPos[2]) < 0.45 && (s.normal[0] * normal[0] + s.normal[2] * normal[2]) > 0.85);
-    if (near) {
-        selectEditSlot(near.id);
+    const w = 1.15, h = 0.9;
+    const cand = findFreeSpotOnWall(hit.wall, hit.t, hit.y, w, h, null, 2.6);
+    if (!cand) {
+        const nearAny = clamped ? findNearestSlotOnWall(hit.wall.id, clamped.t, clamped.y, 1.6, false) : null;
+        if (nearAny) { selectEditSlot(nearAny.id); return; }
+        showToast('This wall is full — drag a placeholder to rearrange');
         return;
     }
-    const slot = { id: newSlotId(), pos: roundPos, normal, w: 1.2, h: 1.0 };
+    const slot = { id: newSlotId(), pos: cand.pos.map(r3n), normal: [r5n(cand.normal[0]), 0, r5n(cand.normal[2])], w, h };
     state.gallery.slots.push(slot);
-    createSlotEntity(slot);
-    refreshPlaceholders(); markEditDirty(); selectEditSlot(slot.id); renderEditPanel();
+    createSlotPlaceholder(slot);
+    wallIndexBuild(); refreshPlaceholders(); markEditDirty(); selectEditSlot(slot.id); renderEditPanel();
+    showToast('Placeholder added');
 }
-
 function selectEditSlot(id) {
     state.edit.selectedId = id;
     state.edit.pendingMoveId = null;
@@ -460,30 +988,23 @@ function markEditDirty() {
     const btn = $('#edit-save');
     if (btn) btn.textContent = 'Save *';
 }
-
 function enterEditMode() {
     if (!state.isAdmin) { showToast('Admin wallet only'); return; }
-    if (!state.viewer || !state.gallery) return;
+    if (!isReady() || !state.gallery) return;
     state.edit.active = true; state.edit.selectedId = null; state.edit.pendingMoveId = null;
     state.edit.dirty = false;
     state.edit.layoutBackup = new Map(state.placed);
     state.edit.savedJson = JSON.stringify(state.gallery);
     clearWorks(false);
-    for (const se of state.slotEntities.values()) {
-        se.placeholder.enabled = true;
-        se.placeholder.render.meshInstances[0].material = state.placeholderMat;
-        if (se.art) { try { se.art.destroy(); } catch (e) { /* ignore */ } se.art = null; }
-        if (se.frame) { try { se.frame.destroy(); } catch (e) { /* ignore */ } se.frame = null; }
-    }
     closeCard(); toggleTray(false); toggleViews(false); toggleGalleries(false);
     const panel = $('#edit'); if (panel) panel.hidden = false;
     const saveBtn = $('#edit-save'); if (saveBtn) saveBtn.textContent = 'Save';
     document.body.classList.add('editing');
     const hint = document.querySelector('#hint span');
-    if (hint) hint.textContent = 'Click a wall to add a placeholder · click one to edit · drag to look';
+    if (hint) hint.textContent = 'Click a wall to add · drag a placeholder to move · drag elsewhere to look';
+    refreshPlaceholders();
     renderEditPanel();
 }
-
 function exitEditMode(revert = true) {
     if (!state.edit.active) return;
     if (revert && state.edit.dirty) {
@@ -498,10 +1019,10 @@ function exitEditMode(revert = true) {
     const panel = $('#edit'); if (panel) panel.hidden = true;
     document.body.classList.remove('editing');
     const hint = document.querySelector('#hint span');
-    if (hint) hint.textContent = 'Drag to look · W A S D to walk · click a work';
+    if (hint) hint.textContent = 'Drag to look · click a work · drag from Your works to hang · W A S D in Walk mode';
     const backup = state.edit.layoutBackup;
     state.edit.layoutBackup = null;
-    if (backup && state.viewer) {
+    if (backup && isReady()) {
         clearWorks(false);
         for (const [slotId, uid] of backup.entries()) {
             if (slotById(slotId) && state.byUid.get(uid)) hang(slotId, uid);
@@ -511,7 +1032,6 @@ function exitEditMode(revert = true) {
     refreshPlaceholders();
     renderTray();
 }
-
 function renderEditPanel() {
     if (!state.edit.active || !state.gallery) return;
     const sel = state.edit.selectedId ? slotById(state.edit.selectedId) : null;
@@ -529,7 +1049,6 @@ function renderEditPanel() {
     const cnt = $('#edit-count');
     if (cnt) cnt.textContent = state.gallery.slots.length + ' placeholder' + (state.gallery.slots.length === 1 ? '' : 's');
 }
-
 async function saveRoomsConfig() {
     const payload = { rooms: state.rooms };
     const post = () => fetch('/api/organization', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
@@ -541,9 +1060,11 @@ async function saveRoomsConfig() {
     let data = {};
     try { data = await res.json(); } catch (e) { data = {}; }
     if (res.ok) {
-        if (data.organization && data.organization.rooms) {
-            state.rooms = normalizeRooms(data.organization.rooms);
+        const savedRooms = (data.organization && data.organization.rooms) || data.rooms;
+        if (savedRooms) {
+            state.rooms = normalizeRooms(savedRooms);
             state.gallery = galleryById(state.galleryId) || state.gallery;
+            syncSlotEntities();
         }
         state.edit.dirty = false;
         state.edit.savedJson = JSON.stringify(state.gallery);
@@ -554,22 +1075,19 @@ async function saveRoomsConfig() {
         showToast((data && (data.error || data.message)) || 'Could not save');
     }
 }
-
-async function setOpeningView() {
-    if (!state.edit.active || !state.viewer) return;
-    const camEnt = state.viewer.app.root.findByName('camera');
-    if (!camEnt) return;
-    const p = camEnt.getPosition(), f = camEnt.forward;
+function setOpeningView() {
+    if (!state.edit.active || !isReady()) return;
+    const p = state.cam.pos;
+    const f = forwardVec();
     const r3 = (x) => Math.round(x * 1000) / 1000;
     state.gallery.initial = {
         position: [r3(p.x), r3(p.y), r3(p.z)],
         target: [r3(p.x + f.x * 0.55), r3(p.y + f.y * 0.55), r3(p.z + f.z * 0.55)],
-        fov: Math.round(camEnt.camera.fov * 10) / 10
+        fov: Math.round(state.cam.fov * 10) / 10
     };
     markEditDirty();
     showToast('Opening view set — save to keep it');
 }
-
 async function discardEdit() {
     try {
         const res = await fetch('/api/organization', { headers: { Accept: 'application/json' } });
@@ -588,6 +1106,113 @@ async function discardEdit() {
     renderEditPanel();
     showToast('Reverted to saved placeholders');
 }
+
+// ------------------------------------------------------------------ wall auto-fill + programmatic placeholders
+function autoFillWalls(opts) {
+    opts = opts || {};
+    if (!state.gallery) return 0;
+    if (!getWalls().length) return 0;
+    job: {
+        const w = clamp(Number(opts.w) || 1.15, 0.3, 4.0);
+        const h = clamp(Number(opts.h) || 0.9, 0.3, 4.0);
+        const pitch = Math.max(w + 0.1, Number(opts.pitch) || 1.30);
+        let added = 0;
+        for (const wall of getWalls()) {
+            const L = wallLength(wall), pad = wall.pad || 0;
+            const tLo = pad + w / 2, tHi = L - pad - w / 2;
+            if (tHi < tLo - 1e-3) continue;
+            const yLo = wall.y0 + h / 2, yHi = wall.y1 - h / 2;
+            if (yHi < yLo - 1e-3) continue;
+            const nrows = Math.max(1, Math.floor((yHi - yLo) / (h + 0.14)) + 1);
+            const rows = [];
+            if (nrows === 1) rows.push((yLo + yHi) / 2);
+            else for (let r = 0; r < nrows; r++) rows.push(yLo + (yHi - yLo) * (r / (nrows - 1)));
+            for (const y of rows) {
+                const n = Math.floor((tHi - tLo) / pitch) + 1;
+                for (let i = 0; i < n; i++) {
+                    const t = n === 1 ? (tLo + tHi) / 2 : tLo + (tHi - tLo) * i / (n - 1);
+                    if (opts.skipOverlapCheck !== true && overlapsOnWall(wall.id, t, y, w, h, null, 0.02)) continue;
+                    const pn = wallPointAt(wall, t, y);
+                    const slot = { id: newSlotId(), pos: pn.pos.map(r3n), normal: [r5n(pn.normal[0]), 0, r5n(pn.normal[2])], w, h };
+                    state.gallery.slots.push(slot);
+                    if (isReady()) createSlotPlaceholder(slot);
+                    if (!state.wallIndex.has(wall.id)) state.wallIndex.set(wall.id, []);
+                    const entry = { slot, wall, t, y, w, h };
+                    state.wallIndex.get(wall.id).push(entry);
+                    state.slotMeta.set(slot.id, entry);
+                    added++;
+                }
+            }
+        }
+        if (added) {
+            if (state.edit.active) markEditDirty();
+            refreshPlaceholders(); renderEditPanel();
+        }
+        return added;
+    }
+}
+const placeholdersApi = {
+    list() { return (state.gallery ? state.gallery.slots : []).map((s) => ({ id: s.id, pos: s.pos.slice(), normal: s.normal.slice(), w: s.w, h: s.h })); },
+    walls() { return getWalls().map((w) => JSON.parse(JSON.stringify(w))); },
+    add(opt) {
+        opt = opt || {};
+        if (!state.gallery) return { ok: false, error: 'no gallery loaded' };
+        const w = clamp(Number(opt.w) || 1.15, 0.3, 4.0), h = clamp(Number(opt.h) || 0.9, 0.3, 4.0);
+        let cand = null;
+        if (opt.wallId) {
+            const wall = getWalls().find((x) => x.id === opt.wallId);
+            if (!wall) return { ok: false, error: 'unknown wall ' + opt.wallId };
+            const t = opt.t != null ? Number(opt.t) : wallLength(wall) / 2;
+            const y = opt.y != null ? Number(opt.y) : (wall.y0 + wall.y1) / 2;
+            cand = findFreeSpotOnWall(wall, t, y, w, h, null, opt.nudge != null ? Number(opt.nudge) : 8.0);
+        } else {
+            cand = snapPointToNetwork(opt.pos || [0, 1.5, 0], w, h, null);
+        }
+        if (!cand) return { ok: false, error: 'no free wall space' };
+        const slot = { id: newSlotId(), pos: cand.pos.map(r3n), normal: [r5n(cand.normal[0]), 0, r5n(cand.normal[2])], w, h };
+        state.gallery.slots.push(slot);
+        if (isReady()) createSlotPlaceholder(slot);
+        wallIndexBuild(); refreshPlaceholders();
+        if (state.edit.active) markEditDirty();
+        renderEditPanel();
+        return { ok: true, id: slot.id, slot: { id: slot.id, pos: slot.pos.slice(), normal: slot.normal.slice(), w: slot.w, h: slot.h } };
+    },
+    addMany(list) { return (Array.isArray(list) ? list : []).map((o) => placeholdersApi.add(o)); },
+    fill(opts) { return autoFillWalls(opts); },
+    remove(id) {
+        if (!state.gallery) return { ok: false };
+        const exists = state.gallery.slots.some((s) => s.id === id);
+        if (!exists) return { ok: false, error: 'unknown placeholder' };
+        if (state.placed.has(id)) unhang(id, false);
+        state.gallery.slots = state.gallery.slots.filter((s) => s.id !== id);
+        const mesh = state.phMeshes.get(id);
+        if (mesh && mesh.parent) mesh.parent.remove(mesh);
+        state.phMeshes.delete(id);
+        wallIndexBuild(); refreshPlaceholders();
+        if (state.edit.active) markEditDirty();
+        renderEditPanel();
+        return { ok: true, id };
+    },
+    move(id, opt) {
+        const slot = slotById(id);
+        if (!slot) return { ok: false, error: 'unknown placeholder' };
+        opt = opt || {};
+        let cand = null;
+        if (opt.wallId) {
+            const wall = getWalls().find((x) => x.id === opt.wallId);
+            if (!wall) return { ok: false, error: 'unknown wall' };
+            cand = findFreeSpotOnWall(wall, opt.t != null ? Number(opt.t) : wallLength(wall) / 2, opt.y != null ? Number(opt.y) : (wall.y0 + wall.y1) / 2, slot.w, slot.h, id, opt.nudge != null ? Number(opt.nudge) : 8.0);
+        } else if (opt.pos) {
+            cand = snapPointToNetwork(opt.pos, slot.w, slot.h, id);
+        }
+        if (!cand) return { ok: false, error: 'no free wall space' };
+        slot.pos = cand.pos.map(r3n);
+        slot.normal = [r5n(cand.normal[0]), 0, r5n(cand.normal[2])];
+        updateSlotPlaceholder(slot); wallIndexBuild();
+        if (state.edit.active) markEditDirty();
+        return { ok: true, id, pos: slot.pos.slice(), normal: slot.normal.slice() };
+    }
+};
 
 // ------------------------------------------------------------------ card / tray / views / galleries UI
 function openCard(uid) {
@@ -644,7 +1269,12 @@ function renderTray() {
         html += trayGridHtml(state.ownItems);
     }
     body.innerHTML = html;
-    body.querySelectorAll('.tray-item').forEach((btn) => btn.addEventListener('click', () => toggleItem(btn.dataset.uid)));
+    body.querySelectorAll('.tray-item').forEach((btn) => {
+        btn.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            startTrayDrag(btn.dataset.uid, e, btn);
+        });
+    });
     const foot = $('#tray-foot');
     if (foot) foot.hidden = !(addr && state.ownItems.length && state.access === 'ok');
     const hangAllBtn = $('#tray-hang-all');
@@ -660,7 +1290,8 @@ function renderViews() {
     el.innerHTML = views.map((v, i) => '<button class="view-item" data-i="' + i + '">' + esc(v.name) + '</button>').join('') ||
         '<div class="view-item dim">No saved views</div>';
     el.querySelectorAll('.view-item[data-i]').forEach((b) => b.addEventListener('click', () => {
-        try { state.viewer.selectAnnotation(Number(b.dataset.i)); } catch (e) { /* ignore */ }
+        const i = Number(b.dataset.i);
+        flyToView(state.gallery.views[i]);
         toggleViews(false);
     }));
 }
@@ -669,8 +1300,9 @@ function renderGalleries() {
     if (!el || !state.rooms) return;
     el.innerHTML = state.rooms.galleries.map((g) => {
         const on = g.id === state.galleryId;
+        const poster = g.scene && g.scene.posterUrl;
         return '<button class="gallery-item' + (on ? ' on' : '') + '" data-gid="' + esc(g.id) + '">' +
-            '<img src="' + esc(g.scene.posterUrl || '') + '" alt="" loading="lazy">' +
+            (poster ? '<img src="' + esc(poster) + '" alt="" loading="lazy">' : '<span class="gallery-thumb"></span>') +
             '<span><b>' + esc(g.name) + '</b><em>' + g.slots.length + ' places</em></span></button>';
     }).join('');
     el.querySelectorAll('.gallery-item').forEach((b) => b.addEventListener('click', () => { switchGallery(b.dataset.gid); toggleGalleries(false); }));
@@ -700,24 +1332,31 @@ function showToast(text) {
 }
 function updateModeBtn() {
     const b = $('#btn-mode');
-    if (!b || !state.viewer) return;
-    const mode = state.viewer.state.cameraMode;
-    b.textContent = mode === 'orbit' ? 'Walk' : 'Look';
-    b.title = mode === 'orbit' ? 'Walk through the gallery (W A S D)' : 'Back to look-around';
+    if (!b) return;
+    b.textContent = state.mode === 'look' ? 'Walk' : 'Look';
+    b.title = state.mode === 'look' ? 'Walk through the gallery (W A S D)' : 'Back to look-around';
     const hint = document.querySelector('#hint span');
     if (hint && !state.edit.active) {
-        hint.textContent = mode === 'orbit' ? 'Drag to look · W A S D to walk · click a work' : 'W A S D to walk · drag to look · Esc frees the cursor';
+        hint.textContent = state.mode === 'walk' ? 'Drag to look · W A S D to walk · click a work' : 'Drag to look · click a work · switch to Walk to move';
     }
 }
 function toggleMode() {
-    const v = state.viewer;
-    if (!v) return;
-    if (v.state.cameraMode === 'orbit') { try { v.state.gamingControls = false; v.state.cameraMode = 'fly'; } catch (e) { /* ignore */ } }
-    else {
-        if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) { /* ignore */ } }
-        try { v.state.gamingControls = false; v.state.cameraMode = 'orbit'; } catch (e) { /* ignore */ }
-    }
+    if (!isReady()) return;
+    state.mode = state.mode === 'look' ? 'walk' : 'look';
+    if (state.mode === 'walk') { state.cam.pos.y = 1.62; } else { state.keys.clear(); }
     updateModeBtn();
+}
+function updateCredit() {
+    const a = state.gallery && state.gallery.attribution;
+    let el = document.querySelector('#room-credit');
+    if (!a) { if (el) el.remove(); return; }
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 'room-credit'; el.className = 'room-credit';
+        document.body.appendChild(el);
+    }
+    el.innerHTML = 'Gallery: <a href="' + esc(a.url || '#') + '" target="_blank" rel="noopener">' + esc(a.title || 'Gallery') + '</a>' +
+        ' by ' + esc(a.author || '') + (a.license ? ' · ' + esc(a.license) : '');
 }
 function updateBar() {
     const nameEl = $('#bar-gallery-name');
@@ -729,7 +1368,12 @@ function updateBar() {
         btnWallet.classList.toggle('connected', !!tez);
     }
     const editBtn = $('#btn-edit');
-    if (editBtn) editBtn.hidden = !(state.isAdmin && state.access === 'ok' && state.viewer);
+    if (editBtn) editBtn.hidden = !(state.isAdmin && state.access === 'ok' && isReady());
+    const multi = !!(state.rooms && state.rooms.galleries && state.rooms.galleries.length > 1);
+    const galBtn = $('#btn-gallery');
+    if (galBtn) galBtn.hidden = !multi;
+    if (!multi) { const gp = $('#galleries'); if (gp) { state.galleriesOpen = false; gp.hidden = true; } }
+    updateCredit();
     renderViews(); renderGalleries();
 }
 
@@ -744,9 +1388,7 @@ function loadWalletScript() {
         s.async = true;
         s.onload = () => {
             if (!window.JanisWallet) { reject(new Error('Wallet bundle missing')); return; }
-            try {
-                window.JanisWallet.onChange((st) => { state.wallet = st || { tez: null, evm: null }; onWalletChange(); });
-            } catch (e) { /* ignore */ }
+            try { window.JanisWallet.onChange((st) => { state.wallet = st || { tez: null, evm: null }; onWalletChange(); }); } catch (e) { /* ignore */ }
             resolve();
         };
         s.onerror = () => reject(new Error('Could not load wallet bundle'));
@@ -848,7 +1490,7 @@ function showGate(reason) {
     gate.hidden = false;
     document.body.classList.add('gated');
     const g = galleryById((state.rooms && state.rooms.default) || '') || (state.rooms && state.rooms.galleries && state.rooms.galleries[0]);
-    if (g && g.scene.posterUrl) gate.style.setProperty('--gate-poster', 'url("' + g.scene.posterUrl + '")');
+    if (g && g.scene && g.scene.posterUrl) gate.style.setProperty('--gate-poster', 'url("' + g.scene.posterUrl + '")');
     const msg = $('#gate-msg'), btn = $('#gate-btn'), unlink = $('#gate-unlink');
     const tez = state.wallet && state.wallet.tez && state.wallet.tez.address;
     if (state.gateReason === 'none') {
@@ -875,14 +1517,14 @@ async function evaluateAccess() {
     if (gate && !gate.hidden) { const msg = $('#gate-msg'); if (msg) msg.textContent = 'Checking this wallet…'; }
     let items = [];
     try { items = await fetchOwned(addr); } catch (e) { items = []; }
-    if (state.wallet?.tez?.address !== addr) return;
+    if (state.wallet && state.wallet.tez && state.wallet.tez.address !== addr) return;
     state.ownedLoading = false;
     if (items.length > 0) { state.ownItems = items; state.isPreview = false; await grantAccess(); return; }
     if (state.isAdmin) { state.ownItems = pickPreviewItems(); state.isPreview = true; await grantAccess(); return; }
     state.ownItems = []; state.isPreview = false; showGate('none');
 }
 async function grantAccess() {
-    const wasLocked = state.access !== 'ok' || !state.viewer;
+    const wasLocked = state.access !== 'ok' || !isReady();
     state.access = 'ok';
     hideGate(); updateBar(); renderTray();
     if (wasLocked) {
@@ -891,6 +1533,7 @@ async function grantAccess() {
         if (!want || !galleryById(want)) { try { want = localStorage.getItem('janis-room-gallery'); } catch (e) { want = null; } }
         if (!want || !galleryById(want)) want = (state.rooms && state.rooms.default) || (state.rooms.galleries[0] && state.rooms.galleries[0].id);
         await switchGallery(want, true);
+        restoreWorks();
     } else if (state.edit.active) {
         exitEditMode(false); restoreWorks();
     } else {
@@ -925,8 +1568,16 @@ async function switchGallery(gid, initial = false) {
         params.set('g', g.id);
         history.replaceState(null, '', location.pathname + '?' + params.toString());
     } catch (e) { /* ignore */ }
-    updateBar(); showVeil();
-    await bootViewer();
+    updateBar(); updateCredit(); showVeil(0);
+    try {
+        await bootViewer();
+        updateCredit();
+        if (state.access === 'ok') restoreWorks();
+    } catch (err) {
+        console.error(err);
+        const veil = $('#veil');
+        if (veil) { veil.hidden = false; veil.classList.remove('done'); veil.innerHTML = '<div class="veil-in"><b>Could not load the gallery</b><span>' + esc((err && err.message) || err) + '</span></div>'; }
+    }
 }
 function normalizeRooms(raw) {
     if (!raw || !Array.isArray(raw.galleries) || !raw.galleries.length) return { version: 1, default: '', galleries: [] };
@@ -965,8 +1616,95 @@ async function boot() {
     if (state.access === 'idle') showGate('connect');
 }
 
+function bindCanvasInput() {
+    document.addEventListener('pointerdown', (e) => {
+        const en = state.engine;
+        if (!en || e.target !== en.canvas || e.button !== 0) return;
+        if (state.edit.active) {
+            const ray = rayFromClick(e.clientX, e.clientY);
+            let hit = null;
+            if (ray) {
+                const wh = snapRayToWalls(ray);
+                const cl = wh && clampSnap(wh, 0.6, 0.6);
+                if (cl) hit = findNearestSlotOnWall(wh.wall.id, cl.t, cl.y, 0.62, false);
+            }
+            if (hit) {
+                e.preventDefault();
+                state.tween = null;
+                state.editDrag = { slotId: hit.id, startX: e.clientX, startY: e.clientY, px: e.clientX, py: e.clientY, moved: false, cand: null, needUpdate: false };
+                selectEditSlot(hit.id);
+                return;
+            }
+        }
+        state.drag = { x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, moved: false, t: performance.now() };
+        state.tween = null;
+    }, true);
+    document.addEventListener('pointermove', (e) => {
+        if (state.editDrag) {
+            const ed = state.editDrag;
+            ed.px = e.clientX; ed.py = e.clientY;
+            if (!ed.moved && Math.hypot(e.clientX - ed.startX, e.clientY - ed.startY) > 4) {
+                ed.moved = true;
+                const mesh = state.phMeshes.get(ed.slotId);
+                if (mesh) mesh.material = state.placeholderSelMat;
+                showToast('Drag to move · release to drop');
+            }
+            if (ed.moved) { ed.needUpdate = true; if (e.cancelable) e.preventDefault(); }
+            return;
+        }
+        const d = state.drag;
+        if (!d || !isReady()) return;
+        const dx = e.clientX - d.px, dy = e.clientY - d.py;
+        d.px = e.clientX; d.py = e.clientY;
+        if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) d.moved = true;
+        state.cam.yaw -= dx * 0.0032;
+        state.cam.pitch = clamp(state.cam.pitch - dy * 0.0028, -1.45, 1.45);
+    }, true);
+    document.addEventListener('pointerup', (e) => {
+        if (state.editDrag) {
+            const ed = state.editDrag;
+            finishEditDrag();
+            return;
+        }
+        const d = state.drag; state.drag = null;
+        if (!d || !isReady() || d.moved || performance.now() - d.t > 750) return;
+        if (!state.engine || e.target !== state.engine.canvas) return;
+        handleCanvasClick(e.clientX, e.clientY);
+    }, true);
+    document.addEventListener('pointercancel', () => {
+        if (state.editDrag) { state.editDrag = null; }
+        state.drag = null;
+    }, true);
+    document.addEventListener('wheel', (e) => {
+        const en = state.engine;
+        if (!en || !isReady() || e.target !== en.canvas) return;
+        e.preventDefault();
+        const step = clamp(-e.deltaY * 0.0022, -1.3, 1.3);
+        const yaw = state.cam.yaw;
+        state.cam.pos.x += -Math.sin(yaw) * step;
+        state.cam.pos.z += -Math.cos(yaw) * step;
+        clampCamPos();
+        state.tween = null;
+    }, { passive: false });
+    document.addEventListener('keydown', (e) => {
+        if (isTyping()) return;
+        const k = (e.key || '').toLowerCase();
+        if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+            if (state.mode === 'walk') { state.keys.add(k); if (k.startsWith('arrow')) e.preventDefault(); }
+        }
+        if (e.key === 'Shift') state.shift = true;
+    });
+    document.addEventListener('keyup', (e) => {
+        const k = (e.key || '').toLowerCase();
+        state.keys.delete(k);
+        if (e.key === 'Shift') state.shift = false;
+    });
+    window.addEventListener('blur', () => { state.keys.clear(); state.shift = false; state.drag = null; });
+    window.addEventListener('resize', resizeEngine);
+}
+
 function bindStaticUI() {
-    bindCanvasClicks();
+    bindCanvasInput();
     const on = (sel, ev, fn) => { const el = $(sel); if (el) el.addEventListener(ev, fn); };
     on('#btn-wallet', 'click', connectWallet);
     on('#btn-tray', 'click', () => toggleTray());
@@ -985,6 +1723,11 @@ function bindStaticUI() {
     on('#edit-save', 'click', saveRoomsConfig);
     on('#edit-discard', 'click', discardEdit);
     on('#edit-opening', 'click', setOpeningView);
+    on('#edit-fill', 'click', () => {
+        const n = autoFillWalls();
+        showToast(n ? n + ' placeholder' + (n === 1 ? '' : 's') + ' added' : 'No empty wall space left');
+        renderEditPanel();
+    });
     on('#edit-del', 'click', () => {
         if (!state.edit.selectedId || !state.gallery) return;
         const id = state.edit.selectedId;
@@ -1006,8 +1749,8 @@ function bindStaticUI() {
             const v = parseFloat(el.value);
             if (!slot || !isFinite(v)) return;
             slot[key] = Math.round(Math.max(0.3, Math.min(4, v)) * 100) / 100;
-            const se = state.slotEntities.get(slot.id);
-            if (se) updateSlotEntityTransform(slot, se);
+            updateSlotPlaceholder(slot);
+            wallIndexBuild();
             markEditDirty();
         });
     };
@@ -1023,11 +1766,7 @@ function bindStaticUI() {
             if (state.trayOpen) toggleTray(false);
             if (state.viewsOpen) toggleViews(false);
             if (state.galleriesOpen) toggleGalleries(false);
-            if (!hadPanel && state.viewer && state.viewer.state.cameraMode !== 'orbit') {
-                if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (err) { /* ignore */ } }
-                try { state.viewer.state.gamingControls = false; state.viewer.state.cameraMode = 'orbit'; } catch (err) { /* ignore */ }
-                updateModeBtn();
-            }
+            if (!hadPanel && state.mode === 'walk') { state.mode = 'look'; state.keys.clear(); updateModeBtn(); }
         }
         if ((e.key === 'Delete' || e.key === 'Backspace') && state.edit.active && state.edit.selectedId) {
             const id = state.edit.selectedId;
@@ -1044,8 +1783,10 @@ window.__room = {
     hang, unhang, toggleItem, hangAll, clearWorks,
     connectWallet, disconnectWallet,
     switchGallery, enterEditMode, exitEditMode, saveRoomsConfig, discardEdit, setOpeningView,
-    toggleMode,
-    view(i) { state.viewer.selectAnnotation(i); return state.gallery.views[i] ? state.gallery.views[i].name : null; },
+    toggleMode, flyToView,
+    view(i) { if (!state.gallery || !state.gallery.views[i]) return null; flyToView(state.gallery.views[i]); return state.gallery.views[i].name; },
+    placeholders: placeholdersApi,
+    snap: (pos, w, h) => { const c = snapPointToNetwork(pos || [0, 1.5, 0], Number(w) || 1.15, Number(h) || 0.9, null); return c ? { pos: c.pos.map(r3n), normal: [r5n(c.normal[0]), 0, r5n(c.normal[2])], wall: c.wall.id, t: c.t, y: c.y } : null; },
     async simulateTez(address) {
         state.wallet = { tez: { address }, evm: null };
         await onWalletChange();

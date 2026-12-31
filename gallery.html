@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#000000">
-  <title>Janisour Room — gaussian-splat galleries</title>
-  <meta name="description" content="Walk a gaussian-splat gallery and hang the Janis photographs your Tezos wallet owns.">
+  <title>Janisour Room — a 3D gallery for collectors</title>
+  <meta name="description" content="Walk a 3D gallery and hang the Janis photographs your Tezos wallet owns.">
   <link rel="icon" href="/favicon.ico">
   <link rel="stylesheet" href="/vendor/janis-room.css">
 </head>
@@ -61,7 +61,7 @@
   <aside id="edit" hidden>
     <div class="edit-head"><b>Placeholders</b><button class="tray-x" id="edit-close" aria-label="Close">×</button></div>
     <div class="edit-body">
-      <p class="edit-help">Click a wall to add a placeholder; click a placeholder to select it. Drag to look around.</p>
+      <p class="edit-help">Click a wall to add a placeholder; drag a placeholder to move it; click one to resize. Drag elsewhere to look around.</p>
       <div id="edit-count" class="edit-count"></div>
       <div id="edit-sel" hidden>
         <div class="edit-fields">
@@ -74,16 +74,16 @@
         </div>
       </div>
     </div>
-    <div class="edit-opening"><button class="tray-btn" id="edit-opening">Set opening view</button></div>
+    <div class="edit-opening"><button class="tray-btn" id="edit-opening">Set opening view</button><button class="tray-btn" id="edit-fill">Fill empty walls</button></div>
     <div class="edit-foot">
       <button class="tray-btn primary" id="edit-save">Save</button>
       <button class="tray-btn" id="edit-discard">Discard</button>
     </div>
   </aside>
 
-  <div id="hint"><span>Drag to look · W A S D to walk · click a work</span><button id="btn-hint-close" aria-label="Dismiss">×</button></div>
+  <div id="hint"><span>Drag to look · click a work · drag from Your works to hang · W A S D in Walk mode</span><button id="btn-hint-close" aria-label="Dismiss">×</button></div>
   <div id="toast" role="status"></div>
 
-  <script src="/vendor/janis-room.js?v=12"></script>
+  <script src="/vendor/janis-room.js?v=18"></script>
 </body>
 </html>

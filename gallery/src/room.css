@@ -1,11 +1,13 @@
-/* Janisour Room UI — sits over the splat canvas (viewer's own UI is off). */
+/* Janisour Room UI — sits over the three.js gallery canvas. */
 html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
 body { font: 10px/1.2 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #f4f4f4; letter-spacing: 0.14em; text-transform: uppercase; -webkit-font-smoothing: antialiased; }
 #room { position: fixed; inset: 0; background: #000; }
 #room canvas { display: block; }
+#room .room-canvas { width: 100%; height: 100%; touch-action: none; cursor: grab; }
+#room .room-canvas:active { cursor: grabbing; }
 
 #veil { position: fixed; inset: 0; z-index: 40; background: #000; display: flex; align-items: center; justify-content: center; transition: opacity .6s cubic-bezier(.2,.7,.2,1); overflow: hidden; }
-#veil::before { content: ""; position: absolute; inset: -40px; background: #000 url('https://s3-eu-west-1.amazonaws.com/images.playcanvas.com/splat/3fafb272/v1/xl.webp') center/cover no-repeat; filter: blur(22px) brightness(.42); opacity: .85; }
+#veil::before { content: ""; position: absolute; inset: -40px; background: radial-gradient(120% 90% at 50% 35%, #2a2622 0%, #141210 55%, #000 100%); }
 .veil-in { position: relative; z-index: 1; }
 #veil.done { opacity: 0; pointer-events: none; }
 .veil-in { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; }
@@ -33,7 +35,10 @@ body { font: 10px/1.2 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #f4
 .tray-empty p { margin: 0 0 10px; text-transform: none; letter-spacing: .01em; font-size: 13px; line-height: 1.4; opacity: .85; }
 .tray-empty p.dim { opacity: .45; font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
 .tray-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
-.tray-item { appearance: none; background: none; border: 1px solid transparent; padding: 0; cursor: pointer; text-align: left; color: inherit; font: inherit; }
+.tray-item { appearance: none; background: none; border: 1px solid transparent; padding: 0; cursor: grab; text-align: left; color: inherit; font: inherit; touch-action: none; user-select: none; -webkit-user-select: none; }
+.tray-item img { -webkit-user-drag: none; pointer-events: none; }
+.tray-item.pressing { opacity: .78; }
+.tray-item.dragging { opacity: .42; cursor: grabbing; }
 .tray-item img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: #161616; border: 1px solid rgba(255,255,255,.12); }
 .tray-item.on img { outline: 2px solid #d8ff3d; outline-offset: 0; }
 .tray-item-name { display: block; margin-top: 4px; font-size: 8px; letter-spacing: .08em; opacity: .55; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -125,7 +130,7 @@ body { font: 10px/1.2 "Helvetica Neue", Helvetica, Arial, sans-serif; color: #f4
 .edit-fields label { flex: 1; display: flex; align-items: center; gap: 6px; font-size: 9px; letter-spacing: .14em; opacity: .85; }
 .edit-fields input { width: 100%; background: #151515; border: 1px solid rgba(255,255,255,.22); color: #f4f4f4; font: inherit; letter-spacing: .04em; padding: 6px 7px; text-transform: none; }
 .edit-actions { display: flex; gap: 8px; }
-.edit-opening { padding: 0 14px 12px; }
+.edit-opening { padding: 0 14px 12px; display: flex; flex-direction: column; gap: 6px; }
 .edit-opening .tray-btn { width: 100%; }
 .edit-foot { display: flex; gap: 8px; padding: 10px 14px 12px; border-top: 1px solid rgba(255,255,255,.12); }
 body.editing #room canvas { cursor: crosshair; }
@@ -136,3 +141,10 @@ body.editing #room canvas { cursor: crosshair; }
   .bar-gallery span { display: inline-block; max-width: 72px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
   .bar-left { gap: 10px; }
 }
+
+/* mesh-gallery additions */
+.room-credit { position: fixed; left: 16px; bottom: 12px; z-index: 12; max-width: 62vw; font-size: 9px; letter-spacing: .14em; color: rgba(255,255,255,.42); pointer-events: none; text-shadow: 0 1px 6px rgba(0,0,0,.6); }
+.room-credit a { color: rgba(255,255,255,.68); pointer-events: auto; text-decoration: none; }
+.room-credit a:hover { text-decoration: underline; }
+body.gated .room-credit { display: none; }
+.gallery-thumb { display: block; width: 100%; height: 56px; background: linear-gradient(135deg,#231a17,#0f0c0b); }
