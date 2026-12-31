@@ -407,10 +407,13 @@ connected Tezos wallet owns on the walls.
   WASD) switches to `fly`; Esc frees the cursor and returns to `orbit`.
   `#btn-mode` ("Walk"/"Look") toggles with `gamingControls=false` so no
   pointer lock is forced.
-- **Routing/deploy** — `/room` maps to `gallery.html` via `server.py`
-  `CLEAN_URLS` and a `vercel.json` rewrite (destination `/gallery.html`);
-  `gallery/` (build sources) and `gallery/node_modules/` are ignored by Vercel
-  while `vendor/janis-room.*` and the two wasm files ship as static assets.
+- **Routing/deploy** — `room.html` is a byte-for-byte mirror of `gallery.html`
+  (`/room` and `/gallery` both serve the page via `cleanUrls`; a `vercel.json`
+  rewrite from `/room` to `/gallery.html` 404s under `cleanUrls`, so none is
+  used — keep the two HTML files in sync when editing markup, and `server.py`
+  maps both routes). `gallery/` (build sources) and `gallery/node_modules/`
+  are ignored by Vercel while `vendor/janis-room.*` and the two wasm files ship
+  as static assets.
   `data/rooms.json` is the fallback/seed when the Storyblok story has no
   `rooms_json` yet. The Storyblok `organisation` component needs the
   `rooms_json` textarea field (`_ensure_org_rooms_field()` adds it, and it is
