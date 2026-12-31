@@ -338,71 +338,85 @@ signature, set cookie), `POST /api/admin/logout`.
 | GET | `/api/refresh` | job status + log |
 | GET | `/api/health` | counts, generated_at, provider/storyblok flags |
 
-## Room — gaussian-splat gallery (`/room`)
+## Room — gaussian-splat galleries (`/room`)
 
-An experimental 3D room built on the public SuperSplat scene
-**Jaffa_Musuem_Gallery** (`https://superspl.at/scene/3fafb272`). Visitors walk
-through a photo-scanned stone gallery and hang the Janis photographs their
+An experimental 3D room built on public SuperSplat scenes. Visitors walk
+through a gaussian-splat interior and hang the Janis photographs their
 connected Tezos wallet owns on the walls.
 
+- **Galleries** — the room can host several splat scenes ("galleries"). Their
+  configuration lives in `data/rooms.json` (local / seed) and in the Storyblok
+  `organisation` story's `rooms_json` field (hosted read/write). Shape:
+  `{ version, default, galleries: [{ id, name, scene: { contentUrl,
+  posterUrl, collisionUrl?, budget }, initial: { position, target, fov },
+  views: [{ name, pivot, position, target, fov }], slots: [{ id, pos,
+  normal, w, h }] }] }`. Three galleries ship by default:
+  **Jaffa Museum Gallery** (`3fafb272`, 8 slots), **Zhouqian Gallery**
+  (`abbb0a8c`, 9 slots) and **Lobby Loft** (`664fc54c`, 6 slots, also has a
+  voxel `collisionUrl`). `gallery_core._clean_rooms()` validates/clamps every
+  field on both save and read; `get_organization()` returns the rooms
+  config, `POST /api/organization {"rooms": …}` saves it (Storyblok admin
+  session on production, direct write to `data/rooms.json` locally).
 - **Engine** — `gallery/src/room.js` bundles `@playcanvas/supersplat-viewer`
-  (v1.44, `createViewer` with `ui:false`, `budget:2`, WebGL) plus PlayCanvas
-  directly (`gallery/package.json`, `npm run build` → `vendor/janis-room.js` +
-  `vendor/janis-room.css`). The splat scene loads from the scene's CloudFront
-  CDN (`https://d28zzqy0iyovbz.cloudfront.net/3fafb272/v1/meta.json`, CORS `*`);
-  the SOG files are ~51 MB. `zstd-decoder.wasm` / `gsaf-decoder.wasm` must sit
-  beside the bundle in `vendor/` (the IIFE build has no `import.meta.url`).
-- **Wall calibration** — the splat coordinate space is world-space with the
-  floor at y ≈ -0.45. Two walls were fitted from GPU surface picks
-  (`picker.pickSurface`): the long corridor wall `x = 0.1106·z + 12.3488`
-  (normal facing -x) carries six 1.22 × 1.04 m slots (`A1`–`A6` at z = -12.35,
-  -11.0, -9.65, -8.3, -7.0, -5.65), and the partition wall
-  `x = -0.0094·z + 7.364` (normal facing +x) carries two 0.70 × 0.98 m slots
-  (`B1`, `B2` at z = -12.78, -12.0). Works are fitted inside each slot keeping
-  aspect ratio, with a dark frame quad behind them; empty slots show a dashed
-  "+" placeholder. Edit `SLOTS` in `gallery/src/room.js` to move or add slots.
-  Wall A is slightly angled (≈6.3°), which the plane formula accounts for.
-- **Camera** — settings define four annotation viewpoints (Gallery wall,
-  Entrance, Partition, Corridor) used by the **Views** menu;
-  `viewer.selectAnnotation(i)` drives the move. The viewer's own figure-8 idle
-  camera is paused on `loaded` and the mode is set to `orbit` (setting it
-  before load is overwritten when the camera manager is created). Initial
-  camera aims at the gallery wall with a 0.55 m orbit pivot (drag = look
-  around). Clicking a wall/floor picks a new orbit target (viewer's built-in
-  pick). **Walk** (or any WASD press) switches to `fly`: the Supersplat
-  key handler flips `gamingControls=true` and pointer-locks on desktop; Esc
-  releases the cursor, and the mode button / Esc returns to `orbit`.
-  `#btn-mode` ("Walk"/"Look") toggles explicitly with `gamingControls=false`
-  so no pointer lock is forced.
-- **Owned works** — loads `/api/catalog`, filters to the creator
-  (`CREATOR_ADDRESS` = Janis), then queries TzKT
-  `/v1/tokens/balances?account=…&token.contract.in=…` for the wallet's Tezos
-  address (same flat-select parsing as `app.js`; catalogue holders fallback).
-  Wallet connect/restore reuses `/vendor/janis-wallet.js` (Beacon) and
-  `localStorage['beacon:active-account']`. On connect the owned works
-  (newest first) replace the wall; with no wallet a preview of 8 works is
-  shown. `?demo` is not used; `window.__room.simulateTez(address)` is a
-  debugging hook for testing ownership without a wallet.
-- **Interaction** — clicking a hung work opens the info card (Open work ↗,
-  objkt ↗, Remove); clicking an artwork/placeholder uses the PlayCanvas
-  camera's `screenToWorld` (pixel coords + `nearClip`/`farClip` — not
-  normalized coords) to ray-hit the slot planes. Clicks are ignored while
-  pointer-locked or after a drag. The tray lists owned works and toggles them
-  on/off the wall; **Hang all** / **Clear** fill or empty slots. Layout is
-  stored per address in `localStorage['janis-room:<tz>']` and restored on the
-  next visit when those uids are still owned. Placeholder clicks hang the next
-  unhung work.
+  (`createViewer` with `ui:false`, WebGL) plus PlayCanvas directly
+  (`gallery/package.json`, `npm run build` → `vendor/janis-room.js` +
+  `vendor/janis-room.css`). Scenes load from the SuperSplat CloudFront CDN
+  (`https://d28zzqy0iyovbz.cloudfront.net/<hash>/v1/meta.json` or
+  `lod-meta.json`, CORS `*`). `zstd-decoder.wasm` / `gsaf-decoder.wasm` must
+  sit beside the bundle in `vendor/` (the IIFE build has no `import.meta.url`).
+- **Gallery chooser** — the bar's gallery name opens a menu of the configured
+  galleries (poster thumbnails). Switching destroys the viewer and boots the
+  next scene; the choice is kept in `?g=<id>` and `localStorage`.
+- **Access gate** — `/room` only unlocks for a connected wallet that owns at
+  least one Janis work (checked with the same TzKT `/v1/tokens/balances`
+  query as the main page; catalogue holders fallback). Everyone else sees a
+  blurred-poster gate with a **Connect wallet** button. Admin wallets also get
+  in (with a preview set of works) so they can edit the placeholders. The main
+  site's **Room** nav link (`#btn-room` in `page.html`) stays hidden until a
+  wallet is connected and owns work (or is an admin) — `updateRoomLink()` in
+  `app.js` recomputes it whenever ownership/wallet state changes.
+- **Hanging works** — `/api/catalog` filtered to `CREATOR_ADDRESS` (Janis);
+  owned works (newest first) auto-hang into free slots on load or are restored
+  from the per-address, per-gallery layout in
+  `localStorage['janis-room:<tz>:<gallery>']`. The **Your works** tray toggles
+  works on/off the wall, **Hang all** / **Clear** fill or empty slots.
+  Clicking a hung work opens its info card; clicking an empty placeholder
+  hangs the next unhung work. Works are fitted inside each slot keeping aspect
+  ratio, with a dark frame quad behind; empty slots show a dashed "+"
+  placeholder. Clicks are resolved by ray-casting the slot planes with the
+  PlayCanvas camera (`screenToWorld` + `getPosition`).
+- **Shared slots across galleries** — a framed artwork hangs into the *same*
+  `slotEntities` map used by the placeholders; the placeholder texture and
+  quad mesh are shared, textures are cached per URL.
+- **Admin placeholder editor** — admin wallets see **Edit** in the bar.
+  Edit mode hides the hung works, shows every slot as a draggable target and
+  opens the placeholders panel: clicking a wall samples the splat surface
+  with `picker.pickSurface` (normal horizontalised, facing the camera, reject
+  floor/ceiling/windows), adds a slot and selects it. Selected slots can be
+  resized (W/H), moved to a clicked wall point (**Move**), deleted
+  (**Delete** / Backspace) or duplicated-guard by re-clicking near a slot.
+  **Set opening view** stores the current camera pose/fov as the gallery's
+  `initial` view. **Save** posts the whole rooms config (signing the admin
+  challenge through `ensureAdminSession()` on 401); **Discard** re-fetches the
+  saved config; closing the panel reverts unsaved edits and restores the hung
+  works. `paint` clicks are ignored while dragging and after a 650 ms/6 px
+  movement threshold, so orbiting still works.
+- **Camera / views** — each gallery's `views` become viewer annotations used
+  by the **Views** menu (`viewer.selectAnnotation(i)`). The viewer's idle
+  camera is paused on `loaded` and the mode is set to `orbit`. **Walk** (or
+  WASD) switches to `fly`; Esc frees the cursor and returns to `orbit`.
+  `#btn-mode` ("Walk"/"Look") toggles with `gamingControls=false` so no
+  pointer lock is forced.
 - **Routing/deploy** — `/room` maps to `gallery.html` via `server.py`
-  `CLEAN_URLS` and a `vercel.json` rewrite; `gallery/` (build sources) is
-  ignored by Vercel while `vendor/janis-room.*` and the two wasm files ship as
-  static assets. No new serverless functions are needed. The main wall bar
-  links **Room** between the brand and Highlights. Production verification:
-  open `https://www.janisour.com/room`, wait ~20–40 s for the 2M-splat budget
-  scene, confirm the wall shows the preview works, tray opens, and a view
-  switch lands on the wall. The exterior CloudFront scene is a third-party
-  asset: if it disappears, mirror the six SOG files (`meta.json`,
-  `means_l/u.webp`, `scales.webp`, `quats.webp`, `sh0.webp`) under a static
-  path and update `SCENE_URL` in `gallery/src/room.js`.
+  `CLEAN_URLS` and a `vercel.json` rewrite (destination `/gallery.html`);
+  `gallery/` (build sources) and `gallery/node_modules/` are ignored by Vercel
+  while `vendor/janis-room.*` and the two wasm files ship as static assets.
+  `data/rooms.json` is the fallback/seed when the Storyblok story has no
+  `rooms_json` yet. The Storyblok `organisation` component needs the
+  `rooms_json` textarea field (`_ensure_org_rooms_field()` adds it, and it is
+  in `scripts/storyblok_setup.py`). `window.__room` exposes
+  `simulateTez(address)`, `switchGallery(id)`, `enterEditMode()`,
+  `saveRoomsConfig()`, etc. for local testing.
 
 ## Deploying to Vercel
 

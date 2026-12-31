@@ -959,6 +959,7 @@
       S.ownedKeys = set;
       S.ownedReady = true;
       S.ownedAt = Date.now();
+      updateRoomLink();
       if (S.filter && S.filter.notOwned) applyFilter();
     };
     const contracts = Array.from(new Set(
@@ -1512,6 +1513,23 @@
     btn.title = allowed ? 'Open the content manager' : '';
   }
 
+  // The Room link only appears for connected wallets that hold at least one
+  // Janis work (or an admin wallet, who can edit the Room's wall slots).
+  function updateRoomLink() {
+    const btn = document.getElementById('btn-room');
+    if (!btn) return;
+    const w = S.wallet || {};
+    const tez = String((w.tez && w.tez.address) || '').trim();
+    const evm = String((w.evm && w.evm.address) || '').trim().toLowerCase();
+    const connected = !!(tez || evm);
+    const owns = !!(connected && S.ownedReady && S.ownedKeys && S.ownedKeys.size > 0);
+    const cfg = S.adminConfig || {};
+    const tezList = (cfg.tezos || cfg.tez || []).map((a) => String(a).trim());
+    const evmList = (cfg.ethereum || cfg.evm || []).map((a) => String(a).trim().toLowerCase());
+    const isAdmin = !!((tez && tezList.includes(tez)) || (evm && evmList.includes(evm)));
+    btn.hidden = !(owns || isAdmin);
+  }
+
   // Admin link: if the connected wallet is an admin and we do not have a
   // session yet, sign the one-time login message right here so /admin opens
   // already unlocked (no second connect/sign-in step on the admin page).
@@ -1554,6 +1572,8 @@
     if (walletMenu && !walletMenu.hidden) renderWalletMenu();
     updateAdminButton();
     onWalletOwnershipChanged();
+    updateRoomLink();
+    if (S.wallet && ((S.wallet.tez && S.wallet.tez.address) || (S.wallet.evm && S.wallet.evm.address)) && S.items && S.items.length) fetchOwnedHoldings();
   }
 
   function closeWalletMenu() { if (walletMenu) walletMenu.hidden = true; }
@@ -2386,7 +2406,7 @@
     S.byUid = new Map(S.items.map((it) => [it.uid, it]));
     try { S.about = await fetchJSON('/api/about'); } catch (e) { S.about = null; }
     fetchJSON('/api/admin/config')
-      .then((cfg) => { S.adminConfig = cfg; updateAdminButton(); })
+      .then((cfg) => { S.adminConfig = cfg; updateAdminButton(); updateRoomLink(); })
       .catch(() => { /* admin endpoints unavailable: keep Admin button hidden */ });
 
     const df = (S.meta.organization && S.meta.organization.default_filter) || {};
@@ -2437,7 +2457,7 @@
     if (deepHl && hlFind(deepHl) && !(deepWork && S.byUid.has(deepWork))) {
       setTimeout(() => openHighlight(deepHl, { silent: true }), 90);
     }
-    window.__janis = { S, layout, cells, cellByUid, applyFilter, openWork, openAbout, closeOpen, selectWork, updateAdminButton, startMediaForOpen,
+    window.__janis = { S, layout, cells, cellByUid, applyFilter, openWork, openAbout, closeOpen, selectWork, updateAdminButton, updateRoomLink, startMediaForOpen,
       hl: { show: showHighlight, hide: hideHighlight, open: openHighlight, close: closeHighlight, isVisible: () => hlVisible } };
   }
 

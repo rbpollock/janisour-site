@@ -113,6 +113,7 @@ ORG_SCHEMA = {
     "hidden_works": {"type": "textarea", "pos": 9, "display_name": "Hidden works (one uid per line — managed by the site)"},
     "highlights": {"type": "bloks", "pos": 10, "display_name": "Highlights / awards / accomplishments",
                    "restrict_components": True, "component_whitelist": ["highlight"]},
+    "rooms_json": {"type": "textarea", "pos": 11, "display_name": "Gallery rooms (JSON — managed by the /room editor)"},
 }
 
 HIGHLIGHT_SCHEMA = {

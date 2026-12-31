@@ -14,6 +14,7 @@ import hashlib
 import hmac
 import html
 import json
+import math
 import os
 import random
 import secrets
@@ -35,6 +36,7 @@ CATALOG_PATH = os.path.join(DATA, "catalog.json")
 ABOUT_PATH = os.path.join(DATA, "about.json")
 ORG_PATH = os.path.join(DATA, "organization.json")
 ADMINS_PATH = os.path.join(DATA, "admins.json")
+ROOMS_PATH = os.path.join(DATA, "rooms.json")
 PRINT_PRODUCTS_PATH = os.path.join(DATA, "print_products.json")
 PRINT_ORDERS_PATH = ("/tmp/print_orders.json" if IS_VERCEL else os.path.join(DATA, "print_orders.json"))
 PRINT_ORDERS_MAX = 200
@@ -475,6 +477,193 @@ def _highlights_to_bloks(highlights):
     return bloks
 
 
+
+# -------------------------------------------------------------------- rooms
+def _rooms_num_list(value, n=3):
+    if not isinstance(value, (list, tuple)) or len(value) != n:
+        return None
+    try:
+        xs = [float(x) for x in value]
+    except Exception:  # noqa: BLE001
+        return None
+    if any(x != x or x in (float("inf"), float("-inf")) for x in xs):
+        return None
+    return xs
+
+
+def _rooms_r3(xs):
+    return [round(float(x), 3) for x in xs]
+
+
+def _clean_rooms(raw):
+    """Validate and clamp the gallery-room configuration stored in the organisation."""
+    if not isinstance(raw, dict):
+        return None
+    galleries_raw = raw.get("galleries")
+    if not isinstance(galleries_raw, list):
+        return None
+    out = []
+    seen = set()
+    for g in galleries_raw[:8]:
+        if not isinstance(g, dict):
+            continue
+        gid = str(g.get("id") or "").strip().lower()
+        if not re.match(r"^[a-z0-9_-]{1,24}$", gid) or gid in seen:
+            continue
+        name = str(g.get("name") or gid).strip()[:48] or gid
+        sc = g.get("scene") if isinstance(g.get("scene"), dict) else {}
+        content_url = str(sc.get("contentUrl") or "").strip()
+        if not content_url.startswith("https://"):
+            continue
+        poster = str(sc.get("posterUrl") or "").strip()
+        collision = str(sc.get("collisionUrl") or "").strip()
+        try:
+            budget = float(sc.get("budget") if isinstance(sc.get("budget"), (int, float)) else 2)
+        except Exception:  # noqa: BLE001
+            budget = 2.0
+        budget = round(max(0.5, min(10.0, budget)), 2)
+        scene = {"contentUrl": content_url, "posterUrl": poster, "budget": budget}
+        if collision.startswith("https://"):
+            scene["collisionUrl"] = collision
+        initial = g.get("initial") if isinstance(g.get("initial"), dict) else {}
+        ipos = _rooms_num_list(initial.get("position"))
+        itar = _rooms_num_list(initial.get("target"))
+        if not ipos or not itar:
+            continue
+        try:
+            ifov = float(initial.get("fov") if isinstance(initial.get("fov"), (int, float)) else 90)
+        except Exception:  # noqa: BLE001
+            ifov = 90.0
+        ifov = round(max(30.0, min(120.0, ifov)), 1)
+        views = []
+        for v in (g.get("views") or [])[:8]:
+            if not isinstance(v, dict):
+                continue
+            vp = _rooms_num_list(v.get("position"))
+            vt = _rooms_num_list(v.get("target"))
+            if not vp or not vt:
+                continue
+            vpiv = _rooms_num_list(v.get("pivot")) or vt
+            try:
+                vfov = float(v.get("fov") if isinstance(v.get("fov"), (int, float)) else ifov)
+            except Exception:  # noqa: BLE001
+                vfov = ifov
+            views.append({
+                "name": str(v.get("name") or "View").strip()[:32] or "View",
+                "pivot": _rooms_r3(vpiv),
+                "position": _rooms_r3(vp),
+                "target": _rooms_r3(vt),
+                "fov": round(max(30.0, min(120.0, vfov)), 1),
+            })
+        slots = []
+        used_ids = set()
+        for s in (g.get("slots") or [])[:40]:
+            if not isinstance(s, dict):
+                continue
+            sp = _rooms_num_list(s.get("pos"))
+            sn = _rooms_num_list(s.get("normal"))
+            if not sp or not sn:
+                continue
+            nx, nz = float(sn[0]), float(sn[2])
+            ln = math.sqrt(nx * nx + nz * nz)
+            if ln < 1e-4:
+                continue
+            nx /= ln
+            nz /= ln
+            try:
+                w = float(s.get("w") if isinstance(s.get("w"), (int, float)) else 1.2)
+                h = float(s.get("h") if isinstance(s.get("h"), (int, float)) else 1.0)
+            except Exception:  # noqa: BLE001
+                w, h = 1.2, 1.0
+            w = round(max(0.3, min(4.0, w)), 2)
+            h = round(max(0.3, min(4.0, h)), 2)
+            sid = re.sub(r"[^A-Za-z0-9_-]", "", str(s.get("id") or ""))[:12] or ("S%d" % (len(slots) + 1))
+            while sid in used_ids:
+                sid += "x"
+            used_ids.add(sid)
+            slots.append({
+                "id": sid,
+                "pos": _rooms_r3(sp),
+                "normal": [round(nx, 5), 0, round(nz, 5)],
+                "w": w,
+                "h": h,
+            })
+        out.append({
+            "id": gid,
+            "name": name,
+            "scene": scene,
+            "initial": {"position": _rooms_r3(ipos), "target": _rooms_r3(itar), "fov": ifov},
+            "views": views,
+            "slots": slots,
+        })
+        seen.add(gid)
+    if not out:
+        return None
+    default = str(raw.get("default") or "").strip().lower()
+    if default not in seen:
+        default = out[0]["id"]
+    return {"version": 1, "default": default, "galleries": out}
+
+
+def _parse_rooms_json(value):
+    if isinstance(value, (dict, list)):
+        raw = value
+    elif isinstance(value, str) and value.strip():
+        try:
+            raw = json.loads(value)
+        except Exception:  # noqa: BLE001
+            return None
+    else:
+        return None
+    return _clean_rooms(raw)
+
+
+def _local_rooms():
+    try:
+        return _clean_rooms(_read_json(ROOMS_PATH, {}))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rooms_seed():
+    rooms = _local_rooms()
+    return rooms or {"version": 1, "default": "", "galleries": []}
+
+
+def _ensure_org_rooms_field():
+    """Make sure the Storyblok organisation component has a rooms_json textarea field."""
+    status, data = _mapi_call("GET", "/components?per_page=100")
+    if status != 200 or not isinstance(data, dict):
+        return False
+    for comp in data.get("components") or []:
+        if not isinstance(comp, dict) or comp.get("name") != "organisation":
+            continue
+        schema = comp.get("schema") or {}
+        if "rooms_json" in schema:
+            return True
+        schema["rooms_json"] = {"type": "textarea", "pos": 99,
+                                "display_name": "Gallery rooms (JSON — managed by the site)"}
+        st, res = _mapi_call("PUT", "/components/%s" % comp.get("id"), {"component": {
+            "display_name": comp.get("display_name") or "Organisation",
+            "is_root": True, "is_nestable": False, "schema": schema,
+        }})
+        return st in (200, 201)
+    return False
+
+
+def _storyblok_save_rooms(rooms):
+    slug = os.environ.get("STORYBLOK_ORG_SLUG", "organisation")
+    _ensure_org_rooms_field()
+    story = _sb_mapi_find_story(slug)
+    content = copy.deepcopy(story.get("content") or {})
+    content["rooms_json"] = json.dumps(rooms, ensure_ascii=False)
+    _sb_mapi_save_story(story, content, publish=True)
+    updated = {"content": content, "published_at": now_iso(), "updated_at": now_iso()}
+    with _LOCK:
+        _CACHE["sb_org"] = (time.time(), _sb_map_org(updated))
+    return True, get_organization()
+
+
 def _sb_map_org(story):
     """Map a Storyblok `organisation` story onto the organization.json shape."""
     c = story.get("content") or {}
@@ -510,6 +699,7 @@ def _sb_map_org(story):
         "admin_ethereum": [a.lower() for a in _sb_lines(c.get("admin_ethereum"))],
         "hidden_works": _sb_lines(c.get("hidden_works")),
         "highlights": _sb_highlights_from_bloks(c.get("highlights")),
+        "rooms": _parse_rooms_json(c.get("rooms_json")),
     }
 
 
@@ -530,6 +720,8 @@ def get_organization():
             org.setdefault("hidden_works", [])
             org.setdefault("highlights", [])
             org.setdefault("default_filter", {"platform": "all", "collection": "all", "sale": False, "sort": "newest"})
+            if not org.get("rooms"):
+                org["rooms"] = _rooms_seed()
             return org
     org = _read_json(ORG_PATH, {}) or {}
     org.setdefault("collection_order", [])
@@ -538,6 +730,7 @@ def get_organization():
     org.setdefault("hidden_works", [])
     org.setdefault("highlights", [])
     org.setdefault("default_filter", {"platform": "all", "collection": "all", "sale": False, "sort": "newest"})
+    org["rooms"] = _rooms_seed()
     org.setdefault("source", "local")
     return org
 
@@ -1655,12 +1848,30 @@ def save_organization(payload, session=None):
             if not ok:
                 return False, hid
             payload = {"hidden_works": hid}
+        if "rooms" in payload:
+            rooms = _clean_rooms(payload.get("rooms"))
+            if rooms is None:
+                return False, "Invalid rooms configuration."
+            try:
+                if len(payload) == 1:
+                    return _storyblok_save_rooms(rooms)
+            except Exception as exc:  # noqa: BLE001
+                return False, str(exc)[:300]
         try:
             return _storyblok_save_organization(payload)
         except Exception as exc:  # noqa: BLE001
             return False, str(exc)[:300]
     if source == "readonly":
         return False, "This deployment is read-only. Set STORYBLOK_TOKEN to manage content in Storyblok."
+    if "rooms" in payload:
+        rooms = _clean_rooms(payload.get("rooms"))
+        if rooms is None:
+            return False, "Invalid rooms configuration."
+        _write_json(ROOMS_PATH, rooms)
+        with _LOCK:
+            _CACHE.pop("rooms", None)
+        if len(payload) == 1:
+            return True, get_organization()
     if payload.get("action") == "upload_asset":
         return _handle_asset_upload(payload, False)
     if payload.get("action") in ("hide_work", "unhide_work"):
