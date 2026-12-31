@@ -13,7 +13,7 @@
     },
     {
       "source": "/room",
-      "destination": "/gallery.html"
+      "destination": "/gallery"
     },
     {
       "source": "/api/admin/nonce",
