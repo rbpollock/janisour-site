@@ -12,10 +12,6 @@
       "destination": "/admin.html"
     },
     {
-      "source": "/room",
-      "destination": "/gallery.html"
-    },
-    {
       "source": "/api/admin/nonce",
       "destination": "/api/admin/auth?action=nonce"
     },
