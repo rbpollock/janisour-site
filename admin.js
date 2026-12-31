@@ -165,6 +165,8 @@
 
   function applyVisibility() {
     TABS.forEach((t) => { $('#tab-' + t).hidden = t !== currentTab; });
+    const hc = $('#handoff-card');
+    if (hc) hc.hidden = !canEdit();
   }
 
   function showTab(name) {

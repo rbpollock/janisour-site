@@ -31,6 +31,8 @@ from urllib.parse import urlparse, parse_qs
 import gallery_core as core
 
 BASE = core.BASE
+sys.path.insert(0, os.path.join(BASE, "api"))
+import handoff_doc  # noqa: E402
 
 
 def _load_env_local():
@@ -60,8 +62,6 @@ CLEAN_URLS = {
     "/admin/": "admin.html",
     "/highlights": "highlights.html",
     "/highlights/": "highlights.html",
-    "/help": "help.html",
-    "/help/": "help.html",
     "/room": "gallery.html",
     "/room/": "gallery.html",
     "/gallery": "gallery.html",
@@ -146,6 +146,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, html_text.encode("utf-8"), "text/html; charset=utf-8", "no-cache")
             except Exception:  # noqa: BLE001
                 pass
+        if path in ("/help", "/help/"):
+            return self._send(302, b"", "text/plain; charset=utf-8", "no-store", extra_headers=[("Location", "/admin#help")])
+        if path in ("/admin/handoff", "/admin/handoff/", "/api/handoff"):
+            qs = parse_qs(parsed.query)
+            cookie = self.headers.get("Cookie")
+            authorized = core.content_source() == "local" or core.get_admin_session(cookie) is not None
+            if not authorized:
+                html_text, status = handoff_doc.DENY_HTML, 403
+            else:
+                html_text, status = handoff_doc.render((qs.get("lang") or ["en"])[0]), 200
+            return self._send(status, html_text.encode("utf-8"), "text/html; charset=utf-8", "no-store",
+                              extra_headers=[("Vary", "Cookie"), ("X-Robots-Tag", "noindex, nofollow")])
         return self._static(path)
 
     def do_HEAD(self):  # noqa: N802

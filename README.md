@@ -426,18 +426,28 @@ connected Tezos wallet owns on the walls.
   `simulateTez(address)`, `switchGallery(id)`, `enterEditMode()`,
   `saveRoomsConfig()`, etc. for local testing.
 
-## Handoff help page (`/help`)
+## Admin handoff document (`/admin#help` → `/admin/handoff`)
 
-`help.html` is an unlisted, `noindex` bilingual page (English + Persian) that
-walks Janis through taking full control of the site: Storyblok space ownership
-transfer and new tokens; Vercel project transfer (Transfer Project / claim
-flow) and env vars; GitHub repository transfer; Gandi domain ownership change
-(Domain Contacts → Change → third party, confirmation + import emails within
-15 days, DNS records to leave untouched); and creating a Gandi Mail mailbox
-read at `https://webmail.gandi.net`. It is self-contained (inline CSS + a small
-EN/فارسی toggle script that sets `dir="rtl"` and saves `janis-help-lang` in
-localStorage); not linked from the nav. Served by `server.py` `CLEAN_URLS`
-(`/help`, `/help/` → `help.html`) and by Vercel `cleanUrls` (`help.html`).
+The handoff guide (EN/فارسی) lives in the content admin's **Help** tab as a
+second `adm-card` (next to "How to add highlights"), shown only when `canEdit()`
+is true (signed-in admin wallet on Storyblok, or local backend). Its two
+buttons open `/admin/handoff?lang=fa` / `?lang=en` in a new tab.
+
+The document is **not** a static file under the web root: it is stored in
+`api/handoff_doc.py` (HTML + deny page + `render(lang)`) and served by the
+`api/handoff.py` function (rewritten from `/admin/handoff` in `vercel.json`;
+`server.py` serves the same route locally). Access requires the admin session
+cookie (`gallery_core.get_admin_session`), except on the local backend; without
+it the endpoint returns `403` with a small "Admins only — sign in at /admin"
+page. `Cache-Control: private, no-store` + `Vary: Cookie` +
+`X-Robots-Tag: noindex`. Old `/help` links 302/307 to `/admin#help`
+(`vercel.json` redirects + `server.py`).
+
+Content: accounts to create; Storyblok ownership transfer + tokens; Vercel
+project transfer + env vars; GitHub repo transfer + Git relink; Gandi domain
+ownership change (Domain Contacts → Change → third party, 15-day confirm/import
+window, DNS records to leave alone); Gandi Mail mailbox creation and
+`webmail.gandi.net` login.
 
 ## Deploying to Vercel
 
