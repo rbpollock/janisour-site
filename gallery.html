@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>Janisour Room — Jaffa Museum Gallery</title>
+  <meta name="description" content="Walk a gaussian-splat gallery and hang the Janis photographs your Tezos wallet owns.">
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/vendor/janis-room.css">
+</head>
+<body>
+  <div id="room" aria-label="3D gallery"></div>
+
+  <div id="veil">
+    <div class="veil-in"><b>Janisour Room</b><span id="veil-pct">0%</span></div>
+  </div>
+
+  <header id="bar">
+    <div class="bar-left">
+      <a class="bar-btn brand" href="/">Janisour</a>
+      <span class="bar-meta">Jaffa Museum Gallery</span>
+    </div>
+    <nav class="bar-right">
+      <button class="bar-btn" id="btn-mode">Walk</button>
+      <button class="bar-btn" id="btn-views">Views</button>
+      <button class="bar-btn" id="btn-tray">Your works <span id="tray-count"></span></button>
+      <button class="bar-btn wallet" id="btn-wallet">Connect</button>
+    </nav>
+  </header>
+
+  <aside id="views" hidden></aside>
+
+  <aside id="tray" hidden>
+    <div class="tray-head"><b>Your works</b><button class="tray-x" id="tray-close" aria-label="Close">×</button></div>
+    <div id="tray-body"></div>
+    <div id="tray-foot" hidden>
+      <button class="tray-btn primary" id="tray-hang-all">Hang all</button>
+      <button class="tray-btn" id="tray-clear">Clear</button>
+      <button class="tray-link" id="tray-disconnect" title="Disconnect wallet">Unlink</button>
+    </div>
+  </aside>
+
+  <aside id="card" hidden></aside>
+
+  <div id="hint"><span>Drag to look · W A S D to walk · click a work</span><button id="btn-hint-close" aria-label="Dismiss">×</button></div>
+  <div id="toast" role="status"></div>
+
+  <script src="/vendor/janis-room.js?v=9"></script>
+</body>
+</html>

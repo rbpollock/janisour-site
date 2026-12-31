@@ -14,7 +14,7 @@
 
   const T = {
     ko: {
-      'Highlights': '하이라이트', 'Index': '인덱스', 'About': '소개', 'Admin': '관리', 'Connect': '연결',
+      'Highlights': '하이라이트', 'Room': '룸', 'Index': '인덱스', 'About': '소개', 'Admin': '관리', 'Connect': '연결',
       'All platforms': '모든 플랫폼', 'For sale only': '판매 중만', 'Not owned': '미소유', 'Sort': '정렬', 'Newest': '최신순', 'Oldest': '오래된순',
       'A–Z': 'A–Z', 'Price: low → high': '가격: 낮은순 → 높은순', 'Price: high → low': '가격: 높은순 → 낮은순',
       'Works': '작품', 'Collections': '컬렉션', 'New': '신규', 'Show more': '더 보기', 'All works': '모든 작품',
@@ -161,7 +161,7 @@
       'Sign in with an admin wallet above to view print orders saved in Storyblok.': 'Storyblok에 저장된 프린트 주문을 보려면 위에서 관리 지갑으로 로그인하세요.',
     },
     fa: {
-      'Highlights': 'برجسته‌ها', 'Index': 'فهرست', 'About': 'درباره', 'Admin': 'مدیریت', 'Connect': 'اتصال',
+      'Highlights': 'برجسته‌ها', 'Room': 'اتاق', 'Index': 'فهرست', 'About': 'درباره', 'Admin': 'مدیریت', 'Connect': 'اتصال',
       'All platforms': 'همه پلتفرم‌ها', 'For sale only': 'فقط فروشی', 'Not owned': 'مالک نیستم', 'Sort': 'مرتب‌سازی', 'Newest': 'جدیدترین', 'Oldest': 'قدیمی‌ترین',
       'A–Z': 'A–Z', 'Price: low → high': 'قیمت: کم به زیاد', 'Price: high → low': 'قیمت: زیاد به کم',
       'Works': 'آثار', 'Collections': 'مجموعه‌ها', 'New': 'تازه', 'Show more': 'نمایش بیشتر', 'All works': 'همه آثار',

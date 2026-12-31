@@ -1,5 +1,6 @@
 # Vercel deploy ignores (static files + /api functions are what get deployed)
 wallet/
+gallery/
 scripts/
 __pycache__/
 **/__pycache__/

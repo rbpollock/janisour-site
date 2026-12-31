@@ -1,6 +1,8 @@
 __pycache__/
 *.pyc
 wallet/node_modules/
+gallery/node_modules/
+gallery/package-lock.json
 wallet/package-lock.json
 data/raw_objkt.json
 data/raw_transient.json

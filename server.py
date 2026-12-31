@@ -60,6 +60,10 @@ CLEAN_URLS = {
     "/admin/": "admin.html",
     "/highlights": "highlights.html",
     "/highlights/": "highlights.html",
+    "/room": "gallery.html",
+    "/room/": "gallery.html",
+    "/gallery": "gallery.html",
+    "/gallery/": "gallery.html",
 }
 MIME = {
     ".html": "text/html; charset=utf-8",
