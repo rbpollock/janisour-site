@@ -453,10 +453,15 @@ ownership change (Domain Contacts → Change → third party, 15-day confirm/imp
 window, DNS records to leave alone); Gandi Mail mailbox creation and
 `webmail.gandi.net` login. Every numbered step and checklist row has a tick
 checkbox (`input.hp-tick` with a shared `data-tick="s<section>-<index>"` id in
-both languages, e.g. `s0-1` = Storyblok transfer ownership, `s0-3` = create
-the Personal access token); tick state is saved in
-`localStorage['janis-handoff-ticks']` and mirrored across the EN/FA views,
-checked rows get the `.done` class.
+both languages, e.g. `s0-0..s0-2` = Storyblok steps 1–3, `s0-1` = Transfer
+ownership, `s0-3` = create the Personal access token). Tick state is shared and
+admin-only: the doc fetches `GET /api/admin/config?handoff=1&ticks=1` and
+saves changes with `POST /api/organization {"handoff_ticks": {...}}`, stored in
+the Storyblok `organisation` story field `handoff_ticks_json` (local fallback
+`data/handoff_ticks.json`; `_clean_ticks()` keeps only true `sN-M` keys). It is
+mirrored across the EN/FA views and checked rows get the `.done` class; a
+"Saving… / Saved ✓" indicator sits in the doc header. Seeded state: steps 1–3
+done, step 4 not.
 
 ## Deploying to Vercel
 

@@ -37,6 +37,7 @@ ABOUT_PATH = os.path.join(DATA, "about.json")
 ORG_PATH = os.path.join(DATA, "organization.json")
 ADMINS_PATH = os.path.join(DATA, "admins.json")
 ROOMS_PATH = os.path.join(DATA, "rooms.json")
+HANDOFF_TICKS_PATH = os.path.join(DATA, "handoff_ticks.json")
 PRINT_PRODUCTS_PATH = os.path.join(DATA, "print_products.json")
 PRINT_ORDERS_PATH = ("/tmp/print_orders.json" if IS_VERCEL else os.path.join(DATA, "print_orders.json"))
 PRINT_ORDERS_MAX = 200
@@ -631,25 +632,7 @@ def _rooms_seed():
 
 
 def _ensure_org_rooms_field():
-    """Make sure the Storyblok organisation component has a rooms_json textarea field."""
-    status, data = _mapi_call("GET", "/components?per_page=100")
-    if status != 200 or not isinstance(data, dict):
-        return False
-    for comp in data.get("components") or []:
-        if not isinstance(comp, dict) or comp.get("name") != "organisation":
-            continue
-        schema = comp.get("schema") or {}
-        if "rooms_json" in schema:
-            return True
-        schema["rooms_json"] = {"type": "textarea", "pos": 99,
-                                "display_name": "Gallery rooms (JSON — managed by the site)"}
-        st, res = _mapi_call("PUT", "/components/%s" % comp.get("id"), {"component": {
-            "display_name": comp.get("display_name") or "Organisation",
-            "is_root": True, "is_nestable": False, "schema": schema,
-        }})
-        return st in (200, 201)
-    return False
-
+    return _ensure_org_field("rooms_json", "Gallery rooms (JSON — managed by the site)")
 
 def _storyblok_save_rooms(rooms):
     slug = os.environ.get("STORYBLOK_ORG_SLUG", "organisation")
@@ -662,6 +645,66 @@ def _storyblok_save_rooms(rooms):
     with _LOCK:
         _CACHE["sb_org"] = (time.time(), _sb_map_org(updated))
     return True, get_organization()
+
+
+def _clean_ticks(raw):
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            return None
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k, v in list(raw.items())[:200]:
+        if isinstance(k, str) and re.match(r"^s\d{1,2}-\d{1,2}$", k) and v:
+            out[k] = True
+    return out
+
+
+def get_handoff_ticks():
+    """Admin-only checklist state (Storyblok org story field or local JSON)."""
+    if content_source() == "storyblok":
+        slug = os.environ.get("STORYBLOK_ORG_SLUG", "organisation")
+        story = _storyblok_story(slug) or (_storyblok_story("organization") if slug == "organisation" else None)
+        c = (story or {}).get("content") or {}
+        ticks = _clean_ticks(c.get("handoff_ticks_json"))
+        if ticks is not None:
+            return ticks
+        return {}
+    return _clean_ticks(_read_json(HANDOFF_TICKS_PATH, {}) or {}) or {}
+
+
+def _ensure_org_field(field, display_name):
+    """Make sure the Storyblok organisation component has a textarea field."""
+    status, data = _mapi_call("GET", "/components?per_page=100")
+    if status != 200 or not isinstance(data, dict):
+        return False
+    for comp in data.get("components") or []:
+        if not isinstance(comp, dict) or comp.get("name") != "organisation":
+            continue
+        schema = comp.get("schema") or {}
+        if field in schema:
+            return True
+        schema[field] = {"type": "textarea", "pos": 99, "display_name": display_name}
+        st, res = _mapi_call("PUT", "/components/%s" % comp.get("id"), {"component": {
+            "display_name": comp.get("display_name") or "Organisation",
+            "is_root": True, "is_nestable": False, "schema": schema,
+        }})
+        return st in (200, 201)
+    return False
+
+
+def _storyblok_save_ticks(ticks):
+    slug = os.environ.get("STORYBLOK_ORG_SLUG", "organisation")
+    _ensure_org_field("handoff_ticks_json", "Handoff checklist ticks (JSON — managed by the site)")
+    story = _sb_mapi_find_story(slug)
+    content = copy.deepcopy(story.get("content") or {})
+    content["handoff_ticks_json"] = json.dumps(ticks, ensure_ascii=False)
+    _sb_mapi_save_story(story, content, publish=True)
+    with _LOCK:
+        _CACHE.pop("sb_org", None)
+    return True, {"ok": True, "ticks": ticks}
 
 
 def _sb_map_org(story):
@@ -1848,6 +1891,15 @@ def save_organization(payload, session=None):
             if not ok:
                 return False, hid
             payload = {"hidden_works": hid}
+        if "handoff_ticks" in payload:
+            ticks = _clean_ticks(payload.get("handoff_ticks"))
+            if ticks is None:
+                return False, "Invalid checklist state."
+            try:
+                if len(payload) == 1:
+                    return _storyblok_save_ticks(ticks)
+            except Exception as exc:  # noqa: BLE001
+                return False, str(exc)[:300]
         if "rooms" in payload:
             rooms = _clean_rooms(payload.get("rooms"))
             if rooms is None:
@@ -1863,6 +1915,13 @@ def save_organization(payload, session=None):
             return False, str(exc)[:300]
     if source == "readonly":
         return False, "This deployment is read-only. Set STORYBLOK_TOKEN to manage content in Storyblok."
+    if "handoff_ticks" in payload:
+        ticks = _clean_ticks(payload.get("handoff_ticks"))
+        if ticks is None:
+            return False, "Invalid checklist state."
+        _write_json(HANDOFF_TICKS_PATH, ticks)
+        if len(payload) == 1:
+            return True, {"ok": True, "ticks": ticks}
     if "rooms" in payload:
         rooms = _clean_rooms(payload.get("rooms"))
         if rooms is None:

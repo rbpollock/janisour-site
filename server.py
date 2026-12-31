@@ -93,6 +93,19 @@ MIME = {
 }
 
 
+def _handoff_authorized(handler):
+    if core.content_source() == "local":
+        return True
+    cookie = handler.headers.get("Cookie")
+    sess = core.get_admin_session(cookie)
+    if not sess:
+        return False
+    try:
+        return sess.get("sub") in (core.get_admin_config(cookie).get("tezos") or [])
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "JanisourGallery/1.0"
     protocol_version = "HTTP/1.1"
@@ -160,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/admin/handoff", "/admin/handoff/", "/api/handoff"):
             qs = parse_qs(parsed.query)
             cookie = self.headers.get("Cookie")
-            authorized = core.content_source() == "local" or core.get_admin_session(cookie) is not None
+            authorized = _handoff_authorized(self)
             if not authorized:
                 html_text, status = _admin_config_mod.HANDOFF_DENY_HTML, 403
             else:
@@ -224,6 +237,16 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/catalog":
                 return self._json(core.get_catalog())
             if path == "/api/admin/config":
+                if (query.get("handoff") or [""])[0] in ("1", "true"):
+                    cookie = self.headers.get("Cookie")
+                    authorized = _handoff_authorized(self)
+                    if (query.get("ticks") or [""])[0] in ("1", "true"):
+                        if not authorized:
+                            return self._json({"ok": False, "error": "Admins only."}, status=403)
+                        return self._json({"ok": True, "ticks": core.get_handoff_ticks()})
+                    if not authorized:
+                        return self._send(403, _admin_config_mod.HANDOFF_DENY_HTML.encode("utf-8"), "text/html; charset=utf-8", "no-store")
+                    return self._send(200, _admin_config_mod.render_handoff((query.get("lang") or ["en"])[0]).encode("utf-8"), "text/html; charset=utf-8", "no-store")
                 return self._json(core.get_admin_config(self.headers.get("Cookie")))
             if path == "/api/about":
                 return self._json(core.get_about())

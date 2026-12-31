@@ -114,6 +114,7 @@ ORG_SCHEMA = {
     "highlights": {"type": "bloks", "pos": 10, "display_name": "Highlights / awards / accomplishments",
                    "restrict_components": True, "component_whitelist": ["highlight"]},
     "rooms_json": {"type": "textarea", "pos": 11, "display_name": "Gallery rooms (JSON — managed by the /room editor)"},
+    "handoff_ticks_json": {"type": "textarea", "pos": 12, "display_name": "Handoff checklist ticks (JSON — managed by the site)"},
 }
 
 HIGHLIGHT_SCHEMA = {
