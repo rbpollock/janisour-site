@@ -372,9 +372,14 @@ connected Tezos wallet owns on the walls.
   query as the main page; catalogue holders fallback). Everyone else sees a
   blurred-poster gate with a **Connect wallet** button. Admin wallets also get
   in (with a preview set of works) so they can edit the placeholders. The main
-  site's **Room** nav link (`#btn-room` in `page.html`) stays hidden until a
-  wallet is connected and owns work (or is an admin) — `updateRoomLink()` in
-  `app.js` recomputes it whenever ownership/wallet state changes.
+  site's nav has **no Room link**; instead `app.js` builds an owner-only
+  magenta tile (`roomCell`, `.room-cell`, uid `__room__`) that is spliced into
+  the wall as the third cell (after About) when `S.roomEligible` is true —
+  i.e. a connected wallet that owns work, or an admin. Clicking it opens
+  `/room`. `updateRoomLink()` recomputes eligibility whenever wallet/ownership
+  state changes and triggers `layout()`; the top bar's wrappers are
+  `pointer-events: none` (only `.bar-btn` is clickable) so the top-row tiles
+  are not blocked by it.
 - **Hanging works** — `/api/catalog` filtered to `CREATOR_ADDRESS` (Janis);
   owned works (newest first) auto-hang into free slots on load or are restored
   from the per-address, per-gallery layout in
@@ -420,6 +425,19 @@ connected Tezos wallet owns on the walls.
   in `scripts/storyblok_setup.py`). `window.__room` exposes
   `simulateTez(address)`, `switchGallery(id)`, `enterEditMode()`,
   `saveRoomsConfig()`, etc. for local testing.
+
+## Handoff help page (`/help`)
+
+`help.html` is an unlisted, `noindex` bilingual page (English + Persian) that
+walks Janis through taking full control of the site: Storyblok space ownership
+transfer and new tokens; Vercel project transfer (Transfer Project / claim
+flow) and env vars; GitHub repository transfer; Gandi domain ownership change
+(Domain Contacts → Change → third party, confirmation + import emails within
+15 days, DNS records to leave untouched); and creating a Gandi Mail mailbox
+read at `https://webmail.gandi.net`. It is self-contained (inline CSS + a small
+EN/فارسی toggle script that sets `dir="rtl"` and saves `janis-help-lang` in
+localStorage); not linked from the nav. Served by `server.py` `CLEAN_URLS`
+(`/help`, `/help/` → `help.html`) and by Vercel `cleanUrls` (`help.html`).
 
 ## Deploying to Vercel
 

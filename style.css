@@ -135,7 +135,8 @@ a { color: inherit; }
   mix-blend-mode: difference; color: #fff;
   font-size: var(--fs); letter-spacing: 0.16em; text-transform: uppercase;
 }
-#bar > * { pointer-events: auto; }
+#bar > * { pointer-events: none; }
+#bar .bar-btn { pointer-events: auto; }
 .bar-left, .bar-right { display: flex; align-items: center; gap: 18px; }
 .bar-right { gap: 16px; }
 .bar-btn { opacity: 0.72; transition: opacity 0.25s; white-space: nowrap; text-decoration: none; }
@@ -608,3 +609,17 @@ html[lang="fa"] .bar, html[lang="fa"] .panel, html[lang="fa"] .detail, html[lang
 [dir="rtl"] .d-kicker .d-coll { direction: rtl; }
 [dir="rtl"] .pr-field input, [dir="rtl"] .pr-field select { text-align: right; }
 [dir="rtl"] .hl-title, [dir="rtl"] .hl-desc, [dir="rtl"] .d-desc { text-align: right; }
+
+/* Owner-only magenta Room tile (shown on the wall for connected owners/admins) */
+.cell.room-cell .room-face {
+  position: absolute; inset: 0; background: #e6007a; color: #fff;
+  display: flex; align-items: flex-end; justify-content: flex-end;
+  padding: clamp(3px, 0.8vmin, 10px);
+  transition: background 0.3s var(--ease);
+}
+.cell.room-cell .room-face b {
+  font-weight: 700; text-transform: uppercase; letter-spacing: 0.16em;
+  font-size: clamp(5px, 0.92vmin, 9px); line-height: 1;
+}
+.cell.room-cell:hover .room-face { background: #ff2a94; }
+.intro .cell.room-cell { opacity: 0 !important; }

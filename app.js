@@ -102,6 +102,7 @@
     ownedKeys: new Set(),
     ownedReady: false,
     ownedSig: '',
+    roomEligible: false,
     ownedAt: 0,
     ownedReq: 0,
     print: { options: null, quote: null },
@@ -139,6 +140,7 @@
   const K = 0.05, D = 0.74; // recomposition spring (per 60fps step)
   const cells = []; // all cells incl. About
   let aboutCell = null;
+  let roomCell = null;
   let allCell = null;
   const collCells = new Map();
   const cellByUid = new Map();
@@ -196,10 +198,14 @@
   // works with an "All works" block to leave it, or — in the all-works view — a
   // solid collection block placed before the first work of each collection.
   function activeList() {
+    const withRoom = (arr) => {
+      if (S.roomEligible && roomCell) arr.splice(Math.min(2, arr.length), 0, roomCell);
+      return arr;
+    };
     const works = S.wallOrder.map((uid) => cellByUid.get(uid)).filter(Boolean);
     const inCollection = S.filter && S.filter.collection !== 'all';
-    if (!works.length) return inCollection ? [aboutCell, allCell] : [aboutCell];
-    if (inCollection) return [aboutCell, allCell, ...works];
+    if (!works.length) return withRoom(inCollection ? [aboutCell, allCell] : [aboutCell]);
+    if (inCollection) return withRoom([aboutCell, allCell, ...works]);
     // Collection blocks are spread evenly through the works instead of sitting
     // before each collection's first work (large collections start early in the
     // shuffle, which bunched most blocks near the top).
@@ -213,7 +219,7 @@
     const blocks = ordered.map((slug) => collCells.get(slug)).filter((cc) => cc && (cc.count || 0) > 0);
     const total = works.length + blocks.length;
     const out = [aboutCell];
-    if (!blocks.length) { out.push(...works); return out; }
+    if (!blocks.length) { out.push(...works); return withRoom(out); }
     // Stratified random slots: every block stays inside its own slice of the
     // sequence (so they remain spread across the wall) but the spot inside each
     // slice is jittered deterministically per filter — less predictable rhythm.
@@ -241,7 +247,7 @@
       if (blockAt.has(idx)) out.push(blockAt.get(idx));
       else out.push(works[wi++]);
     }
-    return out;
+    return withRoom(out);
   }
 
   function layoutClosed() {
@@ -496,6 +502,19 @@
     aboutCell.el.innerHTML = '<div class="about-face"><b>About</b></div>';
     cells.push(aboutCell);
 
+    // Owner-only magenta Room tile (opens /room). Kept out of the wall unless
+    // S.roomEligible is true (connected owner / admin), see updateRoomLink().
+    roomCell = {
+      el: document.createElement('div'), img: null, item: null, uid: '__room__', isAbout: false, isColl: true,
+      x: 0, y: 0, w: 0, h: 0, tx: 0, ty: 0, tw: 0, th: 0,
+      vx: 0, vy: 0, vw: 0, vh: 0, hold: 0, sleep: false, inSet: false,
+    };
+    roomCell.el.className = 'cell room-cell';
+    roomCell.el.setAttribute('role', 'button');
+    roomCell.el.setAttribute('aria-label', 'Room');
+    roomCell.el.innerHTML = '<div class="room-face"><b>Room</b></div>';
+    cells.push(roomCell);
+
     // Solid collection blocks (full wall) and the "All works" block (inside a collection)
     const mkSolid = (cls, label, aria) => {
       const c = {
@@ -578,6 +597,7 @@
       cellByUid.set(item.uid, c);
     }
     wall.appendChild(aboutCell.el);
+    wall.appendChild(roomCell.el);
     for (const cc of collCells.values()) wall.appendChild(cc.el);
     wall.appendChild(allCell.el);
     wall.appendChild(frag);
@@ -1516,8 +1536,6 @@
   // The Room link only appears for connected wallets that hold at least one
   // Janis work (or an admin wallet, who can edit the Room's wall slots).
   function updateRoomLink() {
-    const btn = document.getElementById('btn-room');
-    if (!btn) return;
     const w = S.wallet || {};
     const tez = String((w.tez && w.tez.address) || '').trim();
     const evm = String((w.evm && w.evm.address) || '').trim().toLowerCase();
@@ -1527,7 +1545,13 @@
     const tezList = (cfg.tezos || cfg.tez || []).map((a) => String(a).trim());
     const evmList = (cfg.ethereum || cfg.evm || []).map((a) => String(a).trim().toLowerCase());
     const isAdmin = !!((tez && tezList.includes(tez)) || (evm && evmList.includes(evm)));
-    btn.hidden = !(owns || isAdmin);
+    const show = !!(owns || isAdmin);
+    const changed = S.roomEligible !== show;
+    S.roomEligible = show;
+    if (roomCell) roomCell.enabled = show;
+    if (changed && roomCell && S.items && S.items.length && L.W) {
+      try { layout(); } catch (e) { /* ignore */ }
+    }
   }
 
   // Admin link: if the connected wallet is an admin and we do not have a
@@ -2220,6 +2244,7 @@
       if (S.openUid || S.aboutOpen) { closeOpen(); return; }
       const cellEl = e.target.closest('.cell');
       if (!cellEl) return;
+      if (cellEl === roomCell.el) { location.href = '/room'; return; }
       if (cellEl === aboutCell.el) openAbout();
       else if (cellEl.dataset.coll) {
         const slug = cellEl.dataset.coll;

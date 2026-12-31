@@ -60,6 +60,8 @@ CLEAN_URLS = {
     "/admin/": "admin.html",
     "/highlights": "highlights.html",
     "/highlights/": "highlights.html",
+    "/help": "help.html",
+    "/help/": "help.html",
     "/room": "gallery.html",
     "/room/": "gallery.html",
     "/gallery": "gallery.html",
