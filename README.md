@@ -451,7 +451,12 @@ Content: accounts to create; Storyblok ownership transfer + tokens; Vercel
 project transfer + env vars; GitHub repo transfer + Git relink; Gandi domain
 ownership change (Domain Contacts → Change → third party, 15-day confirm/import
 window, DNS records to leave alone); Gandi Mail mailbox creation and
-`webmail.gandi.net` login.
+`webmail.gandi.net` login. Every numbered step and checklist row has a tick
+checkbox (`input.hp-tick` with a shared `data-tick="s<section>-<index>"` id in
+both languages, e.g. `s0-1` = Storyblok transfer ownership, `s0-3` = create
+the Personal access token); tick state is saved in
+`localStorage['janis-handoff-ticks']` and mirrored across the EN/FA views,
+checked rows get the `.done` class.
 
 ## Deploying to Vercel
 
