@@ -387,9 +387,13 @@ required by the model licence.
   share one `InstancedMesh`; 482 placeholders share two dashed canvas
   materials. Controls: drag to look, wheel to dolly, **Walk** toggles WASD
   free-roam at eye height 1.62 m (Shift = faster, Esc returns to Look), and
-  the **Views** menu flies the camera to the saved views over 620 ms. Gate and
-  magenta owner tile on the main page are unchanged (`app.js` `roomCell`,
-  `S.roomEligible`).
+  the **Views** menu flies the camera to the saved views over 620 ms. On
+  touch/mobile devices (`body.touch`), pressing and dragging in the lower-left
+  half shows a floating circular joystick (`#joy`) that moves the camera in the
+  look direction (works in both modes), while dragging on the right half turns
+  the view; the joystick UI sits bottom-left by default and hides on desktop.
+  Gate and magenta owner tile on the main page are unchanged (`app.js`
+  `roomCell`, `S.roomEligible`).
 - **Hanging works** — owned works (newest first, `/api/catalog` filtered to
   `CREATOR_ADDRESS`) auto-hang into the lowest-numbered free slots on load, or
   restore from `localStorage['janis-room:<tz>:<gallery>']`. **Your works**
@@ -399,6 +403,23 @@ required by the model licence.
   slot). **Hang all** fills up to capacity; **Clear** empties. Clicking a hung
   work opens its info card (three raycast on the art meshes). Works are fitted
   to slot aspect ratios with a dark frame behind.
+- **Buying in the room + SOLD celebration** — if a work has an XTZ listing on
+  objkt, its card shows **Buy now · price**; the first click arms it
+  (`Confirm purchase · price`), the second calls
+  `window.JanisWallet.buyObjkt()` against the objkt order book (same flow as
+  the main site's detail view). After a confirmed/submitted purchase the
+  listing/edition count is updated locally, the artwork card shows the tzkt
+  link and a `SOLD` tag, and ownership is refreshed after 2.5 s so the new
+  piece appears in Your works. A sale triggers `celebrateSale(uid)`: additive
+  swirling light sprites + gold/magenta torus rings orbiting the artwork for
+  ~7.8 s, a persistent in-world `SOLD` badge on the frame, a full-screen
+  confetti canvas (`#confetti`), pulsing screen flash (`#sale-flash`) and a
+  popping **SOLD** banner (`#sold-banner`). The room polls `/api/catalog`
+  every 45 s (and on tab focus) via `pollSales()`; when a previously listed
+  work disappears from listings or an edition's `amount_left` drops, it
+  celebrates that sale too. Unlisted works offer `View on objkt ↗` /
+  `Buy on …` links instead. `window.__room.celebrate(uid, info)` and
+  `window.__room.pollSales()` are exposed for demos/tests.
 - **Admin placeholder editor** — admin wallets get **Edit**. Edit mode hides
   hung works, shows all placeholders and opens the panel:
   - **click a wall** to add a placeholder snapped to the nearest valid wall

@@ -25,7 +25,10 @@ const state = {
     textures: new Map(), placeholderMat: null, placeholderSelMat: null,
     cam: { pos: new THREE.Vector3(15.3, 1.6, 0.35), yaw: 0, pitch: 0, fov: 75 }, mode: 'look',
     keys: new Set(), shift: false, tween: null, raycaster: new THREE.Raycaster(), drag: null, lastFrame: 0,
-    slotMeta: new Map(), wallIndex: new Map(), ghost: null, ghostMats: null, dragWork: null, editDrag: null
+    slotMeta: new Map(), wallIndex: new Map(), ghost: null, ghostMats: null, dragWork: null, editDrag: null,
+    buy: { armed: {}, pending: {}, owned: new Set() }, fx: [], soldBadges: new Map(), soldUids: new Set(),
+    celebrated: new Set(), saleSnap: null, saleTimer: null, bannerTimer: null,
+    joy: null, joyEl: null
 };
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -227,6 +230,40 @@ function snapPointToNetwork(pos, w, h, ignoreId) {
 const r3n = (x) => Math.round(x * 1000) / 1000;
 const r5n = (x) => Math.round(x * 100000) / 100000;
 function itemAspect(item) { return (item && item.image && item.image.width && item.image.height) ? item.image.width / item.image.height : 1.4; }
+function trimNum(n) { const v = Number(n); if (!isFinite(v)) return String(n); return v.toLocaleString('en-US', { maximumFractionDigits: 4 }); }
+function fmtNum(n) { const v = Number(n); return isFinite(v) ? trimNum(v) : String(n); }
+function fmtPrice(L) { if (!L || L.price == null) return ''; return trimNum(L.price) + ' ' + (L.currency === 'ETH' ? 'ETH' : L.currency === 'XTZ' ? 'XTZ' : L.currency); }
+
+// ------------------------------------------------------------------ touch / mobile controls
+function initTouchUI() {
+    const coarse = (window.matchMedia && (window.matchMedia('(pointer: coarse)').matches || window.matchMedia('(any-pointer: coarse)').matches || window.matchMedia('(hover: none)').matches)) ||
+        ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+    if (coarse) document.body.classList.add('touch');
+    if (!state.joyEl) {
+        const base = document.createElement('div');
+        base.id = 'joy'; base.setAttribute('aria-hidden', 'true');
+        base.innerHTML = '<div id="joy-knob"></div>';
+        document.body.appendChild(base);
+        state.joyEl = base;
+    }
+    state.joy = { id: null, active: false, cx: 0, cy: 0, x: 0, y: 0 };
+    updateJoyUI();
+}
+function updateJoyUI() {
+    const el = state.joyEl, j = state.joy;
+    if (!el || !j) return;
+    if (j.active) {
+        el.style.left = j.cx + 'px'; el.style.top = j.cy + 'px';
+        el.style.right = 'auto'; el.style.bottom = 'auto';
+        el.style.transform = 'translate(-50%, -50%)';
+        el.classList.add('active');
+    } else {
+        el.style.left = ''; el.style.top = ''; el.style.right = ''; el.style.bottom = '';
+        el.style.transform = ''; el.classList.remove('active');
+    }
+    const knob = document.getElementById('joy-knob');
+    if (knob) knob.style.transform = 'translate(-50%, -50%) translate(' + ((j.active ? j.x * 46 : 0).toFixed(1)) + 'px,' + ((j.active ? j.y * 46 : 0).toFixed(1)) + 'px)';
+}
 
 // ------------------------------------------------------------------ veil
 function showVeil(pct) {
@@ -321,6 +358,21 @@ function tick(now) {
         }
         state.cam.pos.y = 1.62;
     }
+    const joy = state.joy;
+    if (joy && joy.active && (Math.abs(joy.x) > 0.12 || Math.abs(joy.y) > 0.12)) {
+        const f = -joy.y, r = joy.x;
+        const m = Math.hypot(f, r) || 1;
+        const sc = m > 1 ? 1 / m : 1;
+        const yaw = state.cam.yaw;
+        const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+        const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+        const sp = 2.6 * dt * sc;
+        state.cam.pos.x += (fx * f + rx * r) * sp;
+        state.cam.pos.z += (fz * f + rz * r) * sp;
+        clampCamPos();
+        state.cam.pos.y = 1.62;
+        state.tween = null;
+    }
     if (state.tween) {
         const tw = state.tween;
         const u = clamp((now - tw.t0) / tw.dur, 0, 1);
@@ -333,6 +385,7 @@ function tick(now) {
     }
     if (state.dragWork && state.dragWork.moved && state.dragWork.needUpdate) { state.dragWork.needUpdate = false; updateTrayDrag(); }
     if (state.editDrag && state.editDrag.moved && state.editDrag.needUpdate) { state.editDrag.needUpdate = false; updateEditDrag(); }
+    updateFx(now);
     applyCamera();
     e.renderer.render(e.scene, e.camera);
     e.raf = requestAnimationFrame(tick);
@@ -452,6 +505,10 @@ function destroyViewer() {
     state.placeholderMat = null; state.placeholderSelMat = null;
     state.ghost = null; state.ghostMats = null; state.dragWork = null; state.editDrag = null;
     state.slotMeta = new Map(); state.wallIndex = new Map();
+    cleanupCelebration();
+    state.buy = { armed: {}, pending: {}, owned: new Set() };
+    state.soldUids = new Set(); state.celebrated = new Set();
+    stopSalePolling();
     const room = $('#room'); if (room) room.innerHTML = '';
     state.lastFrame = 0;
 }
@@ -672,6 +729,8 @@ async function hang(slotId, uid) {
 }
 function unhang(slotId, save = true) {
     if (!state.placed.has(slotId) && !state.artMeshes.has(slotId)) return;
+    const oldUid = state.placed.get(slotId);
+    if (oldUid) removeSoldBadge(oldUid);
     const art = state.artMeshes.get(slotId);
     if (art) {
         if (art.parent) art.parent.remove(art);
@@ -1215,6 +1274,320 @@ const placeholdersApi = {
 };
 
 // ------------------------------------------------------------------ card / tray / views / galleries UI
+// ------------------------------------------------------------------ sale celebration (SOLD swirl, confetti, flash)
+let glowTexCache = null;
+function getGlowTexture() {
+    if (glowTexCache) return glowTexCache;
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.25, 'rgba(255,255,255,0.85)');
+    gr.addColorStop(0.55, 'rgba(255,255,255,0.28)');
+    gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+    glowTexCache = new THREE.CanvasTexture(c);
+    glowTexCache.colorSpace = THREE.SRGBColorSpace;
+    return glowTexCache;
+}
+function makeSoldBadgeTexture() {
+    const c = document.createElement('canvas'); c.width = 512; c.height = 192;
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, 512, 192);
+    g.fillStyle = 'rgba(230,0,122,0.94)';
+    const r = 26; const x = 8, y = 8, w = 496, h = 176;
+    g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); g.fill();
+    g.strokeStyle = '#ffffff'; g.lineWidth = 10; g.stroke();
+    g.fillStyle = '#ffffff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.font = '700 112px "Helvetica Neue", Helvetica, Arial, sans-serif';
+    g.fillText('SOLD', 256, 102);
+    const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+let soldBadgeTex = null;
+function cleanupCelebration() {
+    for (const fx of state.fx) {
+        try {
+            if (fx.grp) { state.engine && state.engine.scene && state.engine.scene.remove(fx.grp); fx.grp.traverse((o) => { if (o.material) o.material.dispose(); }); }
+        } catch (e) { /* ignore */ }
+    }
+    state.fx = [];
+    for (const [, b] of state.soldBadges) {
+        try { if (state.engine && state.engine.scene) state.engine.scene.remove(b); if (b.material) { if (b.material.map) b.material.map.dispose(); b.material.dispose(); } } catch (e) { /* ignore */ }
+    }
+    state.soldBadges = new Map();
+    const c = document.getElementById('confetti'); if (c) c.remove();
+    const f = document.getElementById('sale-flash'); if (f) f.classList.remove('on');
+    const b = document.getElementById('sold-banner'); if (b) b.classList.remove('on');
+    document.body.classList.remove('sale-flash');
+    clearTimeout(state.bannerTimer);
+}
+function removeSoldBadge(uid) {
+    const b = state.soldBadges.get(uid);
+    if (!b) return;
+    try { if (state.engine && state.engine.scene) state.engine.scene.remove(b); if (b.material) { if (b.material.map) b.material.map.dispose(); b.material.dispose(); } } catch (e) { /* ignore */ }
+    state.soldBadges.delete(uid);
+}
+function addSoldBadge(slot, uid, center, n, right, size) {
+    if (!isReady() || state.soldBadges.has(uid)) return;
+    if (!soldBadgeTex) soldBadgeTex = makeSoldBadgeTexture();
+    const mat = new THREE.MeshBasicMaterial({ map: soldBadgeTex, transparent: true, side: THREE.DoubleSide, depthWrite: false });
+    const badge = new THREE.Mesh(state.planeGeo || (state.planeGeo = new THREE.PlaneGeometry(1, 1)), mat);
+    const w = Math.min(0.72, Math.max(0.42, size.w * 0.55));
+    badge.position.set(
+        center.x + right.x * (size.w * 0.30) + n.x * 0.09,
+        center.y + size.h * 0.34,
+        center.z + right.z * (size.w * 0.30) + n.z * 0.09
+    );
+    badge.lookAt(center.x + n.x * 10, badge.position.y, center.z + n.z * 10);
+    badge.rotateZ(-0.16);
+    badge.scale.set(w, w * 0.375, 1);
+    badge.userData = { slotId: slot.id, uid };
+    state.engine.scene.add(badge);
+    state.soldBadges.set(uid, badge);
+}
+function spawnSwirl(slot, uid) {
+    if (!isReady()) return;
+    const item = state.byUid.get(uid);
+    const size = fitArtwork(itemAspect(item || {}), slot);
+    const n = new THREE.Vector3(slot.normal[0], 0, slot.normal[2]).normalize();
+    const center = new THREE.Vector3(slot.pos[0] + n.x * 0.10, slot.pos[1], slot.pos[2] + n.z * 0.10);
+    const right = new THREE.Vector3(n.z, 0, -n.x);
+    const grp = new THREE.Group(); state.engine.scene.add(grp);
+    const tex = getGlowTexture();
+    const colors = [0xffd45e, 0xff5aa5, 0xe6007a, 0xffffff, 0x8be9ff, 0xffb347];
+    const parts = []; const N = 52;
+    for (let i = 0; i < N; i++) {
+        const mat = new THREE.SpriteMaterial({ map: tex, color: colors[i % colors.length], transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
+        const sp = new THREE.Sprite(mat);
+        grp.add(sp);
+        parts.push({
+            sp, phase: Math.random() * Math.PI * 2, spin: 1.3 + Math.random() * 2.5,
+            rx: size.w * 0.42 + 0.10 + Math.random() * 0.32, ry: size.h * 0.30 + 0.08 + Math.random() * 0.24,
+            wob: 0.05 + Math.random() * 0.16, size: 0.045 + Math.random() * 0.11, delay: Math.random() * 0.9
+        });
+    }
+    const ringGeo = new THREE.TorusGeometry(0.5, 0.013, 6, 80);
+    const ring1 = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xffd45e, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const ring2 = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xe6007a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+    for (const ring of [ring1, ring2]) { ring.position.copy(center); ring.lookAt(center.clone().add(n)); }
+    ring1.scale.set(size.w * 1.12, size.h * 1.12, 1);
+    ring2.scale.set(size.w * 0.82, size.w * 0.82, 1);
+    grp.add(ring1); grp.add(ring2);
+    state.fx.push({ kind: 'swirl', t0: performance.now(), dur: 7.8, grp, parts, rings: [ring1, ring2], center, n, right, size });
+    addSoldBadge(slot, uid, center, n, right, size);
+}
+function updateFx(now) {
+    for (let i = state.fx.length - 1; i >= 0; i--) {
+        const fx = state.fx[i];
+        const t = (now - fx.t0) / 1000;
+        const fade = t < 0.4 ? t / 0.4 : (t > fx.dur - 1.6 ? Math.max(0, (fx.dur - t) / 1.6) : 1);
+        for (const p of fx.parts) {
+            const tt = Math.max(0, t - p.delay);
+            const a = p.phase + tt * p.spin;
+            const px = Math.cos(a) * p.rx;
+            const py = Math.sin(a * 1.35 + p.phase * 0.5) * p.ry;
+            const pz = Math.sin(a * 2 + p.phase) * p.wob;
+            p.sp.position.set(
+                fx.center.x + fx.right.x * px + fx.n.x * (pz + 0.05),
+                fx.center.y + py,
+                fx.center.z + fx.right.z * px + fx.n.z * (pz + 0.05)
+            );
+            p.sp.material.opacity = fade * Math.min(1, tt * 2.2) * (0.55 + 0.45 * Math.sin(t * 10 + p.phase));
+            p.sp.scale.setScalar(p.size * (0.8 + 0.45 * Math.sin(t * 7 + p.phase)));
+        }
+        const r1 = fx.rings[0], r2 = fx.rings[1];
+        r1.rotation.z += 0.022; r2.rotation.z -= 0.032;
+        r1.material.opacity = fade * 0.55 * (0.65 + 0.35 * Math.sin(t * 6));
+        r2.material.opacity = fade * 0.45 * (0.6 + 0.4 * Math.sin(t * 7 + 1));
+        const s1 = 1 + 0.06 * Math.sin(t * 6);
+        r1.scale.set(fx.size.w * 1.12 * s1, fx.size.h * 1.12 * s1, 1);
+        if (t >= fx.dur) {
+            try {
+                state.engine.scene.remove(fx.grp);
+                fx.grp.traverse((o) => { if (o.material) o.material.dispose(); });
+            } catch (e) { /* ignore */ }
+            state.fx.splice(i, 1);
+        }
+    }
+}
+function launchConfetti() {
+    const old = document.getElementById('confetti'); if (old) old.remove();
+    const canvas = document.createElement('canvas'); canvas.id = 'confetti'; document.body.appendChild(canvas);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = innerWidth, h = innerHeight;
+    canvas.width = Math.floor(w * dpr); canvas.height = Math.floor(h * dpr);
+    const ctx = canvas.getContext('2d'); ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const colors = ['#e6007a', '#ffd45e', '#ff7ab8', '#7ef9ff', '#ffffff', '#ff5a5a', '#b58cff'];
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    const pieces = [];
+    for (let i = 0; i < 170; i++) {
+        const left = Math.random() < 0.5;
+        pieces.push({
+            x: left ? rnd(0, w * 0.25) : rnd(w * 0.75, w), y: h + 10,
+            vx: left ? rnd(120, 640) : rnd(-640, -120), vy: rnd(-1550, -900),
+            rot: rnd(0, 6.28), vr: rnd(-9, 9), w: rnd(6, 12), h: rnd(4, 8),
+            color: colors[i % colors.length], tilt: rnd(0, 6.28), shape: i % 3, delay: rnd(0, 0.25)
+        });
+    }
+    for (let i = 0; i < 140; i++) {
+        pieces.push({
+            x: rnd(w * 0.12, w * 0.88), y: rnd(-h * 0.45, 0),
+            vx: rnd(-180, 180), vy: rnd(-120, 260),
+            rot: rnd(0, 6.28), vr: rnd(-8, 8), w: rnd(5, 11), h: rnd(4, 7),
+            color: colors[i % colors.length], tilt: rnd(0, 6.28), shape: i % 3, delay: rnd(0.35, 1.2)
+        });
+    }
+    const t0 = performance.now(); let last = t0; const dur = 7.4;
+    function frame(now) {
+        if (!canvas.isConnected) return;
+        const dt = Math.min(0.04, (now - last) / 1000); last = now;
+        const elapsed = (now - t0) / 1000;
+        ctx.clearRect(0, 0, w, h);
+        let alive = false;
+        for (const p of pieces) {
+            if (elapsed < p.delay) { alive = true; continue; }
+            p.vy += 1250 * dt; p.vx *= 0.992; p.x += p.vx * dt; p.y += p.vy * dt;
+            p.rot += p.vr * dt; p.vr *= 0.995;
+            if (p.y > h + 40 || p.x < -50 || p.x > w + 50) continue;
+            alive = true;
+            ctx.save();
+            ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.scale(1, Math.max(0.15, Math.abs(Math.cos(p.tilt + p.rot * 1.7))));
+            ctx.globalAlpha = Math.max(0, Math.min(1, (dur + 1.2 - elapsed)));
+            ctx.fillStyle = p.color;
+            if (p.shape === 0) ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+            else if (p.shape === 1) { ctx.beginPath(); ctx.arc(0, 0, p.w * 0.42, 0, Math.PI * 2); ctx.fill(); }
+            else { ctx.beginPath(); ctx.moveTo(0, -p.h / 2); ctx.lineTo(p.w / 2, p.h / 2); ctx.lineTo(-p.w / 2, p.h / 2); ctx.closePath(); ctx.fill(); }
+            ctx.restore();
+        }
+        if (alive && elapsed < dur + 1.4) requestAnimationFrame(frame); else canvas.remove();
+    }
+    requestAnimationFrame(frame);
+}
+function triggerFlash() {
+    let el = document.getElementById('sale-flash');
+    if (!el) { el = document.createElement('div'); el.id = 'sale-flash'; document.body.appendChild(el); }
+    el.classList.remove('on'); void el.offsetWidth; el.classList.add('on');
+    document.body.classList.add('sale-flash');
+    setTimeout(() => document.body.classList.remove('sale-flash'), 2400);
+}
+function showSoldBanner(info) {
+    let el = document.getElementById('sold-banner');
+    if (!el) { el = document.createElement('div'); el.id = 'sold-banner'; document.body.appendChild(el); }
+    el.innerHTML = '<b>SOLD</b><span>' + esc((info && info.name) || 'Janis work') + (info && info.price ? ' · ' + esc(info.price) : '') + '</span>';
+    el.classList.remove('on'); void el.offsetWidth; el.classList.add('on');
+    clearTimeout(state.bannerTimer);
+    state.bannerTimer = setTimeout(() => { try { el.classList.remove('on'); } catch (e) { /* ignore */ } }, 5400);
+}
+function celebrateSale(uid, info) {
+    if (!uid) return false;
+    info = info || {};
+    if (state.celebrated.has(uid) && !info.force) return false;
+    state.celebrated.add(uid);
+    state.soldUids.add(uid);
+    const item = state.byUid.get(uid);
+    if (item) { item.soldNow = true; item.listing = info.keepListing ? item.listing : null; }
+    if (info.keepListing && item && info.listing) item.listing = info.listing;
+    if (isReady() && state.engine) {
+        for (const [sid, u] of state.placed.entries()) {
+            if (u !== uid) continue;
+            const slot = slotById(sid);
+            if (slot) spawnSwirl(slot, uid);
+            break;
+        }
+    }
+    triggerFlash(); launchConfetti();
+    showSoldBanner({ name: (info && info.name) || (item && item.name) || 'Janis work', price: info && info.price });
+    if (state.cardUid === uid) refreshCard(uid);
+    return true;
+}
+function initializeSaleSnap(items) {
+    state.saleSnap = new Map();
+    for (const it of (items || [])) {
+        if (!it || it.platform !== 'objkt' || !it.listing || !it.listing.ask_id) continue;
+        state.saleSnap.set(it.uid, {
+            listed: true, ask: it.listing.ask_id,
+            left: it.listing.amount_left != null ? Number(it.listing.amount_left) : 1,
+            price: it.listing.price
+        });
+    }
+}
+function stopSalePolling() {
+    if (state.saleTimer) { clearInterval(state.saleTimer); state.saleTimer = null; }
+}
+function startSalePolling() {
+    stopSalePolling();
+    state.saleTimer = setInterval(pollSales, 45000);
+}
+async function pollSales() {
+    if (document.hidden) return;
+    try {
+        const res = await fetch('/api/catalog', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (!state.saleSnap) initializeSaleSnap(state.catalog);
+        for (const it of items) {
+            if (!it || it.platform !== 'objkt') continue;
+            const item = state.byUid.get(it.uid);
+            if (!item) continue;
+            const prev = state.saleSnap.get(it.uid);
+            const cur = (it.listing && it.listing.ask_id) ? {
+                ask: it.listing.ask_id,
+                left: it.listing.amount_left != null ? Number(it.listing.amount_left) : 1,
+                price: it.listing.price
+            } : null;
+            if (prev && prev.listed) {
+                if (!cur || (prev.left != null && cur.left < prev.left)) {
+                    if (cur) { item.listing = it.listing; item.listing.amount_left = cur.left; }
+                    celebrateSale(it.uid, {
+                        name: it.name,
+                        price: prev.price != null ? trimNum(prev.price) + ' XTZ' : '',
+                        keepListing: !!cur, listing: cur ? item.listing : null
+                    });
+                } else if (cur) {
+                    item.listing = it.listing;
+                }
+            } else if (cur) {
+                item.listing = it.listing;
+            }
+            if (!cur && item.listing) item.listing = null;
+            state.saleSnap.set(it.uid, { listed: !!cur, left: cur ? cur.left : null, ask: cur ? cur.ask : null, price: cur ? cur.price : null });
+        }
+    } catch (e) { /* ignore (offline) */ }
+}
+
+// ------------------------------------------------------------------ artwork card + in-room purchase
+function cardBuyHtml(item) {
+    const L = item.listing;
+    let html = '';
+    if (state.buy.pending[item.uid]) {
+        return '<button class="card-btn buy" id="card-buy" disabled><span class="buy-spin" aria-hidden="true"></span>Confirming…</button>';
+    }
+    if (item.platform === 'objkt' && L && L.currency === 'XTZ' && L.ask_id) {
+        const armed = !!state.buy.armed[item.uid];
+        html += '<button class="card-btn buy' + (armed ? ' armed' : '') + '" id="card-buy">' +
+            (armed ? 'Confirm purchase · ' + esc(fmtPrice(L)) : 'Buy now · ' + esc(fmtPrice(L))) + '</button>';
+        return html;
+    }
+    if (state.soldUids.has(item.uid) || state.buy.owned.has(item.uid) || item.soldNow) {
+        html += '<div class="card-sold">SOLD</div>';
+    }
+    if (L && L.currency !== 'XTZ' && L.url) {
+        html += '<a class="card-btn" href="' + esc(L.url) + '" target="_blank" rel="noopener">Buy on ' + esc(L.platform || 'marketplace') + ' ↗</a>';
+    }
+    if (!html) html += '<div class="card-buy-note">' + (item.platform === 'objkt' ? 'Not currently listed on objkt' : '') + '</div>';
+    return html;
+}
+function setCardStatus(html, kind) {
+    const el = $('#card-buy-status');
+    if (!el) return;
+    el.className = 'card-buy-status' + (kind ? ' ' + kind : '');
+    el.innerHTML = html || '';
+}
+function refreshCard(uid) {
+    if (state.cardUid === uid && state.cardUid) openCard(uid);
+}
 function openCard(uid) {
     const item = state.byUid.get(uid);
     if (!item) return;
@@ -1226,6 +1599,8 @@ function openCard(uid) {
         '<div class="card-kicker">' + esc(item.collection || 'Work') + '</div>' +
         '<div class="card-title">' + esc(item.name || 'Untitled') + '</div>' +
         '<div class="card-meta">' + esc((item.created_at || '').slice(0, 10)) + (item.owners ? ' · ' + item.owners + ' owner' + (item.owners > 1 ? 's' : '') : '') + '</div>' +
+        '<div class="card-buy" id="card-buy-wrap">' + cardBuyHtml(item) + '</div>' +
+        '<div class="card-buy-status" id="card-buy-status">' + (state.buy.armed[item.uid] ? 'Click confirm, then approve in your wallet.' : '') + '</div>' +
         '<div class="card-actions">' +
         '<a class="card-btn" href="/?work=' + encodeURIComponent(item.slug || item.uid) + '">Open work ↗</a>' +
         (item.url ? '<a class="card-btn" href="' + esc(item.url) + '" target="_blank" rel="noopener">objkt ↗</a>' : '') +
@@ -1235,6 +1610,92 @@ function openCard(uid) {
     $('#card-close').addEventListener('click', closeCard);
     const rm = $('#card-remove');
     if (rm) rm.addEventListener('click', () => { if (slotId) unhang(slotId); closeCard(); });
+    const buyBtn = $('#card-buy');
+    if (buyBtn && !buyBtn.disabled) buyBtn.addEventListener('click', (e) => { e.stopPropagation(); onRoomBuyClick(item); });
+}
+async function onRoomBuyClick(item) {
+    const L = item.listing;
+    if (!L || item.platform !== 'objkt' || L.currency !== 'XTZ' || !L.ask_id) return;
+    try {
+        if (!window.JanisWallet) {
+            setCardStatus('Loading wallet…');
+            await loadWalletScript();
+        }
+        let st = window.JanisWallet.getState ? window.JanisWallet.getState() : null;
+        if (!st || !st.tez) {
+            setCardStatus('Approve the connection in your Tezos wallet…');
+            const b0 = $('#card-buy'); if (b0) b0.disabled = true;
+            await window.JanisWallet.connectTezos();
+            st = window.JanisWallet.getState ? window.JanisWallet.getState() : state.wallet;
+            state.wallet = st || state.wallet;
+            updateBar();
+            if (!st || !st.tez) {
+                setCardStatus('Wallet not connected.', 'err');
+                const b1 = $('#card-buy'); if (b1) b1.disabled = false;
+                return;
+            }
+        }
+        if (!state.buy.armed[item.uid]) {
+            state.buy.armed[item.uid] = true;
+            refreshCard(item.uid);
+            setCardStatus('Ready to buy <b>' + esc(item.name) + '</b> for <b>' + esc(fmtPrice(L)) + '</b>. Click confirm, then approve in your wallet.');
+            return;
+        }
+        const btn = $('#card-buy');
+        if (btn) { btn.disabled = true; btn.classList.remove('armed'); btn.innerHTML = '<span class="buy-spin" aria-hidden="true"></span>Confirming…'; }
+        state.buy.pending[item.uid] = true;
+        setCardStatus('Confirm the transaction in your wallet…');
+        const res = await window.JanisWallet.buyObjkt({
+            contract: L.marketplace_contract || L.marketplace,
+            marketplace: L.marketplace_contract || L.marketplace,
+            askId: L.ask_id,
+            priceMutez: L.price_mutez,
+            amount: 1,
+            onApproved: () => { setCardStatus('Transaction sent — waiting for confirmation…'); }
+        });
+        state.buy.pending[item.uid] = false;
+        state.buy.armed[item.uid] = false;
+        const hash = res && res.hash;
+        const priceLabel = fmtPrice(L);
+        if (L.amount_left != null && Number(L.amount_left) > 1) {
+            item.listing.amount_left = Number(L.amount_left) - 1;
+            state.celebrated.delete(item.uid);
+            celebrateSale(item.uid, { name: item.name, price: priceLabel, keepListing: true, listing: item.listing });
+        } else {
+            item.listing = null;
+            state.celebrated.delete(item.uid);
+            celebrateSale(item.uid, { name: item.name, price: priceLabel });
+        }
+        state.buy.owned.add(item.uid);
+        refreshCard(item.uid);
+        setCardStatus('Purchase confirmed ✓ <a href="https://tzkt.io/' + encodeURIComponent(hash || '') + '" target="_blank" rel="noopener">view on tzkt ↗</a>', 'ok');
+        showToast('Purchase submitted · congratulations');
+        setTimeout(async () => {
+            const addr = state.wallet && state.wallet.tez && state.wallet.tez.address;
+            if (!addr) return;
+            try {
+                const items = await fetchOwned(addr);
+                if (items.length) {
+                    state.ownItems = items; state.isPreview = false;
+                    for (const it of items) state.byUid.set(it.uid, it);
+                    renderTray();
+                    if (!Array.from(state.placed.values()).includes(item.uid)) {
+                        const sl = nextFreeSlot();
+                        if (sl) hang(sl.id, item.uid);
+                    }
+                }
+            } catch (e) { /* ignore */ }
+        }, 2600);
+    } catch (err) {
+        console.error(err);
+        state.buy.pending[item.uid] = false;
+        state.buy.armed[item.uid] = false;
+        let msg = (err && (err.message || err.description)) || String(err);
+        if (err && err.data && err.data.message) msg = err.data.message;
+        refreshCard(item.uid);
+        const b = $('#card-buy'); if (b) b.disabled = false;
+        setCardStatus('Purchase failed: ' + esc(String(msg).slice(0, 240)), 'err');
+    }
 }
 function closeCard() {
     state.cardUid = null;
@@ -1364,7 +1825,8 @@ function updateBar() {
     const btnWallet = $('#btn-wallet');
     if (btnWallet) {
         const tez = state.wallet && state.wallet.tez && state.wallet.tez.address;
-        btnWallet.textContent = tez ? 'Tezos ' + shortAddr(tez) : 'Connect';
+        const narrow = (window.innerWidth || 1200) < 560 || document.body.classList.contains('touch');
+        btnWallet.textContent = tez ? (narrow ? shortAddr(tez) : 'Tezos ' + shortAddr(tez)) : 'Connect';
         btnWallet.classList.toggle('connected', !!tez);
     }
     const editBtn = $('#btn-edit');
@@ -1571,6 +2033,7 @@ async function switchGallery(gid, initial = false) {
     updateBar(); updateCredit(); showVeil(0);
     try {
         await bootViewer();
+        startSalePolling();
         updateCredit();
         if (state.access === 'ok') restoreWorks();
     } catch (err) {
@@ -1601,6 +2064,7 @@ async function boot() {
             return it.platform === 'objkt' && creators.some((c) => c && c.address === CREATOR_ADDRESS);
         });
         for (const it of state.catalog) state.byUid.set(it.uid, it);
+        initializeSaleSnap(state.catalog);
     }
     if (orgRes.status === 'fulfilled') {
         const org = orgRes.value && orgRes.value.organization;
@@ -1612,6 +2076,7 @@ async function boot() {
         const msg = $('#gate-msg'); if (msg) msg.textContent = 'No galleries are configured yet.';
         return;
     }
+    startSalePolling();
     await restoreWallet();
     if (state.access === 'idle') showGate('connect');
 }
@@ -1620,6 +2085,8 @@ function bindCanvasInput() {
     document.addEventListener('pointerdown', (e) => {
         const en = state.engine;
         if (!en || e.target !== en.canvas || e.button !== 0) return;
+        const isTouchPtr = e.pointerType === 'touch' || e.pointerType === 'pen';
+        if (isTouchPtr) document.body.classList.add('touch');
         if (state.edit.active) {
             const ray = rayFromClick(e.clientX, e.clientY);
             let hit = null;
@@ -1631,17 +2098,40 @@ function bindCanvasInput() {
             if (hit) {
                 e.preventDefault();
                 state.tween = null;
-                state.editDrag = { slotId: hit.id, startX: e.clientX, startY: e.clientY, px: e.clientX, py: e.clientY, moved: false, cand: null, needUpdate: false };
+                state.editDrag = { slotId: hit.id, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, px: e.clientX, py: e.clientY, moved: false, cand: null, needUpdate: false };
                 selectEditSlot(hit.id);
                 return;
             }
         }
-        state.drag = { x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, moved: false, t: performance.now() };
+        if (isTouchPtr && state.joy && state.joyEl) {
+            const r = en.canvas.getBoundingClientRect();
+            const lx = (e.clientX - r.left) / Math.max(1, r.width);
+            const ly = (e.clientY - r.top) / Math.max(1, r.height);
+            if (lx < 0.5 && ly > 0.28) {
+                state.joy.id = e.pointerId; state.joy.active = true;
+                state.joy.cx = e.clientX; state.joy.cy = e.clientY;
+                state.joy.x = 0; state.joy.y = 0;
+                updateJoyUI();
+                e.preventDefault();
+                return;
+            }
+        }
+        state.drag = { x: e.clientX, y: e.clientY, px: e.clientX, py: e.clientY, id: e.pointerId, moved: false, t: performance.now() };
         state.tween = null;
     }, true);
     document.addEventListener('pointermove', (e) => {
+        if (state.joy && state.joy.active && e.pointerId === state.joy.id) {
+            if (e.cancelable) e.preventDefault();
+            let dx = e.clientX - state.joy.cx, dy = e.clientY - state.joy.cy;
+            const max = 46, len = Math.hypot(dx, dy);
+            if (len > max) { dx *= max / len; dy *= max / len; }
+            state.joy.x = dx / max; state.joy.y = dy / max;
+            updateJoyUI();
+            return;
+        }
         if (state.editDrag) {
             const ed = state.editDrag;
+            if (ed.pointerId != null && e.pointerId != null && e.pointerId !== ed.pointerId) return;
             ed.px = e.clientX; ed.py = e.clientY;
             if (!ed.moved && Math.hypot(e.clientX - ed.startX, e.clientY - ed.startY) > 4) {
                 ed.moved = true;
@@ -1654,6 +2144,7 @@ function bindCanvasInput() {
         }
         const d = state.drag;
         if (!d || !isReady()) return;
+        if (d.id != null && e.pointerId != null && e.pointerId !== d.id) return;
         const dx = e.clientX - d.px, dy = e.clientY - d.py;
         d.px = e.clientX; d.py = e.clientY;
         if (Math.hypot(e.clientX - d.x, e.clientY - d.y) > 4) d.moved = true;
@@ -1661,18 +2152,27 @@ function bindCanvasInput() {
         state.cam.pitch = clamp(state.cam.pitch - dy * 0.0028, -1.45, 1.45);
     }, true);
     document.addEventListener('pointerup', (e) => {
+        if (state.joy && state.joy.active && e.pointerId === state.joy.id) {
+            state.joy.active = false; state.joy.id = null; state.joy.x = 0; state.joy.y = 0; updateJoyUI();
+            return;
+        }
         if (state.editDrag) {
-            const ed = state.editDrag;
+            if (state.editDrag.pointerId != null && e.pointerId != null && e.pointerId !== state.editDrag.pointerId) return;
             finishEditDrag();
             return;
         }
-        const d = state.drag; state.drag = null;
+        const d = state.drag;
+        if (d && d.id != null && e.pointerId != null && e.pointerId !== d.id) return;
+        state.drag = null;
         if (!d || !isReady() || d.moved || performance.now() - d.t > 750) return;
         if (!state.engine || e.target !== state.engine.canvas) return;
         handleCanvasClick(e.clientX, e.clientY);
     }, true);
-    document.addEventListener('pointercancel', () => {
-        if (state.editDrag) { state.editDrag = null; }
+    document.addEventListener('pointercancel', (e) => {
+        if (state.joy && state.joy.active && e.pointerId === state.joy.id) {
+            state.joy.active = false; state.joy.id = null; state.joy.x = 0; state.joy.y = 0; updateJoyUI();
+        }
+        if (state.editDrag) state.editDrag = null;
         state.drag = null;
     }, true);
     document.addEventListener('wheel', (e) => {
@@ -1705,6 +2205,8 @@ function bindCanvasInput() {
 
 function bindStaticUI() {
     bindCanvasInput();
+    initTouchUI();
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && state.rooms) pollSales(); });
     const on = (sel, ev, fn) => { const el = $(sel); if (el) el.addEventListener(ev, fn); };
     on('#btn-wallet', 'click', connectWallet);
     on('#btn-tray', 'click', () => toggleTray());
@@ -1786,6 +2288,8 @@ window.__room = {
     toggleMode, flyToView,
     view(i) { if (!state.gallery || !state.gallery.views[i]) return null; flyToView(state.gallery.views[i]); return state.gallery.views[i].name; },
     placeholders: placeholdersApi,
+    celebrate(uid, info) { return celebrateSale(uid, Object.assign({ force: true }, info || {})); },
+    pollSales,
     snap: (pos, w, h) => { const c = snapPointToNetwork(pos || [0, 1.5, 0], Number(w) || 1.15, Number(h) || 0.9, null); return c ? { pos: c.pos.map(r3n), normal: [r5n(c.normal[0]), 0, r5n(c.normal[2])], wall: c.wall.id, t: c.t, y: c.y } : null; },
     async simulateTez(address) {
         state.wallet = { tez: { address }, evm: null };
