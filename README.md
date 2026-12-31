@@ -431,16 +431,20 @@ connected Tezos wallet owns on the walls.
 The handoff guide (EN/فارسی) lives in the content admin's **Help** tab as a
 second `adm-card` (next to "How to add highlights"), shown only when `canEdit()`
 is true (signed-in admin wallet on Storyblok, or local backend). Its two
-buttons open `/admin/handoff?lang=fa` / `?lang=en` in a new tab.
+buttons open `/admin/handoff?lang=fa` / `?lang=en` in a new tab. Strings are in
+`i18n.js` (ko + fa).
 
-The document is **not** a static file under the web root: it is stored in
-`api/handoff_doc.py` (HTML + deny page + `render(lang)`) and served by the
-`api/handoff.py` function (rewritten from `/admin/handoff` in `vercel.json`;
-`server.py` serves the same route locally). Access requires the admin session
-cookie (`gallery_core.get_admin_session`), except on the local backend; without
-it the endpoint returns `403` with a small "Admins only — sign in at /admin"
-page. `Cache-Control: private, no-store` + `Vary: Cookie` +
-`X-Robots-Tag: noindex`. Old `/help` links 302/307 to `/admin#help`
+The document is **not** a static file under the web root and adds **no new
+serverless function** (the Hobby plan caps deployments at 12 Python functions,
+and the project already uses 12). Instead `api/admin/config.py` carries the
+document HTML (`_HANDOFF_HTML`, `render_handoff(lang)`, `HANDOFF_DENY_HTML`)
+and answers requests with `?handoff=1`; `vercel.json` rewrites
+`/admin/handoff` → `/api/admin/config?handoff=1`. Access requires the admin
+session cookie (`gallery_core.get_admin_session`), except on the local backend;
+without it the route returns `403` with a small "Admins only — sign in at
+/admin" page. Responses are `Cache-Control: private, no-store`, `Vary: Cookie`,
+`X-Robots-Tag: noindex`. `server.py` serves the same route locally via
+`_load_admin_config_module()`. Old `/help` links 302/307 to `/admin#help`
 (`vercel.json` redirects + `server.py`).
 
 Content: accounts to create; Storyblok ownership transfer + tokens; Vercel

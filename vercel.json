@@ -25,7 +25,7 @@
     },
     {
       "source": "/admin/handoff",
-      "destination": "/api/handoff"
+      "destination": "/api/admin/config?handoff=1"
     }
   ],
   "functions": {

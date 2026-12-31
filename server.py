@@ -31,8 +31,17 @@ from urllib.parse import urlparse, parse_qs
 import gallery_core as core
 
 BASE = core.BASE
-sys.path.insert(0, os.path.join(BASE, "api"))
-import handoff_doc  # noqa: E402
+import importlib.util  # noqa: E402
+
+
+def _load_admin_config_module():
+    spec = importlib.util.spec_from_file_location("janis_admin_config", os.path.join(BASE, "api", "admin", "config.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_admin_config_mod = _load_admin_config_module()
 
 
 def _load_env_local():
@@ -153,9 +162,9 @@ class Handler(BaseHTTPRequestHandler):
             cookie = self.headers.get("Cookie")
             authorized = core.content_source() == "local" or core.get_admin_session(cookie) is not None
             if not authorized:
-                html_text, status = handoff_doc.DENY_HTML, 403
+                html_text, status = _admin_config_mod.HANDOFF_DENY_HTML, 403
             else:
-                html_text, status = handoff_doc.render((qs.get("lang") or ["en"])[0]), 200
+                html_text, status = _admin_config_mod.render_handoff((qs.get("lang") or ["en"])[0]), 200
             return self._send(status, html_text.encode("utf-8"), "text/html; charset=utf-8", "no-store",
                               extra_headers=[("Vary", "Cookie"), ("X-Robots-Tag", "noindex, nofollow")])
         return self._static(path)
